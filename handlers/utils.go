@@ -1,8 +1,6 @@
 package handlers
 
 import (
-	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -28,26 +26,6 @@ func encodeParams(params map[string]string) string {
 // urlEncode performs basic URL encoding
 func urlEncode(s string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(s, " ", "+"), "&", "%26")
-}
-
-// decodeJwtPayload decodes the payload (2nd part) of a JWT token and returns the claims map
-func decodeJwtPayload(jwt string) (map[string]interface{}, error) {
-	parts := strings.Split(jwt, ".")
-	if len(parts) != 3 {
-		return nil, fmt.Errorf("invalid JWT format")
-	}
-
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return nil, fmt.Errorf("error decoding token payload: %w", err)
-	}
-
-	var claims map[string]interface{}
-	if err := json.Unmarshal(payload, &claims); err != nil {
-		return nil, fmt.Errorf("error parsing token claims: %w", err)
-	}
-
-	return claims, nil
 }
 
 // getStringClaim extracts a string claim from a claims map

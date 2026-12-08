@@ -2,11 +2,8 @@ package handlers
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"log"
 	"net/http"
-	"strings"
 
 	"coffee-desk-demo/database"
 
@@ -17,13 +14,14 @@ import (
 
 // OnboardingHandler handles the onboarding process for organizations
 func OnboardingHandler(c *gin.Context) {
-	// Get the ID token from the cookie
-	idToken, err := c.Cookie("id_token")
+	// Take the user and organization from the verified access token. The ID
+	// token cookie is not verified here, so its claims must not be trusted.
+	userInfo, err := extractOrganizationID(c)
 	if err != nil {
-		log.Printf("No ID token found in cookies: %v", err)
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Not authenticated"})
+		handleAuthError(c, err)
 		return
 	}
+	organizationID, userID := userInfo.OrganizationID, userInfo.UserID
 
 	// Parse the request body
 	var requestBody struct {
@@ -35,45 +33,6 @@ func OnboardingHandler(c *gin.Context) {
 	if err := c.ShouldBindJSON(&requestBody); err != nil {
 		log.Printf("Invalid request body: %v", err)
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
-		return
-	}
-
-	// Decode the JWT token to extract the organization ID (oid) and user ID (sub)
-	parts := strings.Split(idToken, ".")
-	if len(parts) != 3 {
-		log.Printf("Invalid ID token format")
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid ID token"})
-		return
-	}
-
-	// Decode the payload (second part)
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		log.Printf("Error decoding token payload: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to decode token"})
-		return
-	}
-
-	var claims map[string]interface{}
-	if err := json.Unmarshal(payload, &claims); err != nil {
-		log.Printf("Error parsing token claims: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to parse token claims"})
-		return
-	}
-
-	// Extract the organization ID (oid) from token claims
-	organizationID, ok := claims["oid"].(string)
-	if !ok {
-		log.Printf("No organization ID (oid) found in token claims")
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid token claims - no organization ID"})
-		return
-	}
-
-	// Extract the user ID (sub) from token claims
-	userID, ok := claims["sub"].(string)
-	if !ok {
-		log.Printf("No user ID (sub) found in token claims")
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid token claims - no user ID"})
 		return
 	}
 

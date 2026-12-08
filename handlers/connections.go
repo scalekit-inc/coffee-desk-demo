@@ -158,24 +158,13 @@ func (h *ConnectionsHandler) makeAPIRequest(ctx context.Context, method, path st
 	return respBody, nil
 }
 
-// getOrganizationID extracts organization ID from JWT token
+// getOrganizationID returns the external organization ID (xoid) from the verified access token.
 func (h *ConnectionsHandler) getOrganizationID(c *gin.Context) (string, error) {
-	accessToken, err := c.Cookie("auth_access_token")
+	claims, err := verifiedClaims(c)
 	if err != nil {
-		return "", fmt.Errorf("no access token found")
+		return "", err
 	}
-
-	claims, err := decodeJwtPayload(accessToken)
-	if err != nil {
-		return "", fmt.Errorf("failed to decode token: %w", err)
-	}
-
-	orgID, err := getStringClaim(claims, "xoid")
-	if err != nil {
-		return "", fmt.Errorf("no organization ID in token: %w", err)
-	}
-
-	return orgID, nil
+	return getStringClaim(claims, "xoid")
 }
 
 // RegisterRoutes registers all connection routes

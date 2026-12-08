@@ -80,11 +80,9 @@ func UpdateWorkspaceHandler(c *gin.Context) {
 
 // CreateWorkspaceHandler handles creating a new workspace/organization
 func CreateWorkspaceHandler(c *gin.Context) {
-	// Get the access token from the cookie
-	accessToken, err := c.Cookie("auth_access_token")
+	userID, err := verifiedUserID(c)
 	if err != nil {
-		log.Printf("No access token found in cookies: %v", err)
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Not authenticated"})
+		handleAuthError(c, err)
 		return
 	}
 
@@ -102,22 +100,6 @@ func CreateWorkspaceHandler(c *gin.Context) {
 	// Validate workspace name
 	if requestBody.WorkspaceName == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Workspace name cannot be empty"})
-		return
-	}
-
-	// Decode JWT and extract claims
-	claims, err := decodeJwtPayload(accessToken)
-	if err != nil {
-		log.Printf("Error decoding token: %v", err)
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid token"})
-		return
-	}
-
-	// Extract the user ID (sub) from token claims
-	userID, err := getStringClaim(claims, "sub")
-	if err != nil {
-		log.Printf("No user ID (sub) found in token claims")
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid token claims - no user ID"})
 		return
 	}
 

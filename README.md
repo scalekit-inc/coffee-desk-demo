@@ -77,6 +77,9 @@ Create a `.env` file in the root directory with your configuration:
 SCALEKIT_ENVIRONMENT_URL=your_scalekit_environment_url
 SCALEKIT_CLIENT_ID=your_client_id
 SCALEKIT_CLIENT_SECRET=your_client_secret
+# Required: webhook signing secret (Dashboard > Webhooks). Without it, the
+# app refuses every webhook.
+SCALEKIT_WEBHOOK_SECRET=whsec_your_webhook_secret
 
 # Database Configuration
 DATABASE_URL=postgresql://username:password@localhost:5432/project_management?sslmode=disable
@@ -344,7 +347,9 @@ Set the following environment variables in your `.env` file or deployment enviro
 | `SCALEKIT_ENVIRONMENT_URL` | Scalekit environment URL     | Yes      |
 | `SCALEKIT_CLIENT_ID`       | Scalekit client ID           | Yes      |
 | `SCALEKIT_CLIENT_SECRET`   | Scalekit client secret       | Yes      |
+| `SCALEKIT_WEBHOOK_SECRET`  | Webhook signing secret (`whsec_…`). Webhooks are refused without it | Yes |
 | `DATABASE_URL`             | PostgreSQL connection string | Yes      |
+| `UI_URL`                   | Public URL of the app, e.g. `https://app.example.com`. Used for redirects, the cookie `Secure` flag and the allowed CORS origin | No |
 | `PORT`                     | Server port (default: 8080)  | No       |
 
 The `PORT` variable defaults to `8080` if not specified. For production deployments, set this to match your hosting provider's requirements.
@@ -360,6 +365,45 @@ Configure Scalekit settings in your Scalekit dashboard:
 5. Configure authentication methods (SAML, OIDC, social providers) as needed
 
 The application automatically handles Scalekit authentication flows and session management.
+
+### Security notes
+
+This app is a reference: if you copy its handlers, keep these parts.
+
+- **Access tokens are verified.** Every handler reads the caller from the
+  `auth_access_token` cookie through `verifyAccessToken` (`handlers/auth.go`),
+  which uses the Scalekit SDK (`GetAccessTokenClaims`) to check the RS256
+  signature against your environment's JWKS and the expiry. Never base64-decode
+  a JWT and trust its claims: anyone can edit them.
+- **The organization comes from the token.** Handlers use the token's `oid`
+  claim, never an organization ID from the request. Projects, tasks, owners
+  and assignees a request refers to must belong to that organization
+  (`handlers/org_scope.go`). Membership is checked in Scalekit, because the
+  local `users` table is shared by all organizations.
+- **Member management is admin-only.** Adding, removing and re-inviting
+  members requires an `admin` role in the current organization. Removing a
+  member deletes their membership in that organization only, and new members
+  can only get a role from an allow-list.
+- **Webhooks need `SCALEKIT_WEBHOOK_SECRET`.** Each event's signature and
+  timestamp are verified and each event ID is processed once. Without the
+  secret, every webhook is refused.
+- **Logout revokes the session** in Scalekit (`sid` claim), so copied tokens
+  stop working, then clears the cookies.
+- **Cookies** are `HttpOnly`, `SameSite=Lax` and `Secure` (except on
+  `http://localhost`). API responses are sent with `Cache-Control: no-store`.
+
+### Running the tests
+
+```bash
+go test ./...
+```
+
+Tests that need a database are skipped unless `TEST_DATABASE_URL` points to an
+empty PostgreSQL database (its tables are truncated):
+
+```bash
+TEST_DATABASE_URL=postgres://postgres:password@127.0.0.1:5432/coffeedesk_test?sslmode=disable go test ./...
+```
 
 # Development
 

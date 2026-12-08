@@ -2,11 +2,8 @@ package handlers
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"log"
 	"net/http"
-	"os"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -15,21 +12,6 @@ import (
 
 // SessionHandler verifies the user's session and returns their information
 func SessionHandler(c *gin.Context) {
-	// Get the access token and refresh token from cookies
-	accessToken, err := c.Cookie("auth_access_token")
-	if err != nil {
-		log.Printf("No access token found in cookies: %v", err)
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Not authenticated"})
-		return
-	}
-
-	refreshToken, err := c.Cookie("auth_refresh_token")
-	if err != nil {
-		log.Printf("No refresh token found in cookies: %v", err)
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Not authenticated"})
-		return
-	}
-
 	// Get the global ScaleKit client
 	scalekitClient, err := GetScaleKitClient()
 	if err != nil {
@@ -38,22 +20,18 @@ func SessionHandler(c *gin.Context) {
 		return
 	}
 
-	// Validate the access token using the SDK
-	log.Printf("Validating access token...")
-
-	isValid, err := scalekitClient.ValidateAccessToken(c.Request.Context(), accessToken)
+	// Verify the access token (signature and expiry) and read its claims
+	claims, err := verifiedClaims(c)
 	if err != nil {
-		log.Printf("Error validating access token: %v", err)
-		// If validation fails (e.g., token expired), treat it as invalid and try to refresh
-		isValid = false
-	}
+		log.Printf("Access token is invalid (%v), attempting to refresh", err)
 
-	// If access token is not valid, try to refresh it
-	if !isValid {
-		log.Printf("Access token is invalid, attempting to refresh")
+		refreshToken, cookieErr := c.Cookie(refreshTokenCookie)
+		if cookieErr != nil {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "Not authenticated"})
+			return
+		}
 
-		// Call RefreshAccessToken SDK method
-		refreshResponse, err := scalekitClient.RefreshAccessToken(c.Request.Context(),refreshToken)
+		refreshResponse, err := scalekitClient.RefreshAccessToken(c.Request.Context(), refreshToken)
 		if err != nil {
 			log.Printf("Error refreshing token: %v", err)
 			// If refresh fails, call LogoutHandler
@@ -61,45 +39,16 @@ func SessionHandler(c *gin.Context) {
 			return
 		}
 
-		// Update cookies with new tokens
-		uiURL := os.Getenv("UI_URL")
-		if uiURL == "" {
-			// Use the request origin as fallback for production
-			protocol := "https"
-			if strings.Contains(c.Request.Host, "localhost") {
-				protocol = "http"
-			}
-			uiURL = protocol + "://" + c.Request.Host
+		claims, err = verifyAccessToken(c.Request.Context(), refreshResponse.AccessToken)
+		if err != nil {
+			log.Printf("Refreshed access token is invalid: %v", err)
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "Not authenticated"})
+			return
 		}
 
-		c.SetCookie("auth_access_token", refreshResponse.AccessToken, 86400, "/", "", false, true)
-		c.SetCookie("auth_refresh_token", refreshResponse.RefreshToken, 2592000, "/", "", false, true)
-
-		// Update access token for further use
-		accessToken = refreshResponse.AccessToken
-	}
-
-	// Extract user ID and organization ID from access token
-	parts := strings.Split(accessToken, ".")
-	if len(parts) != 3 {
-		log.Printf("Invalid access token format")
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid access token"})
-		return
-	}
-
-	// Decode the payload
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		log.Printf("Error decoding token payload: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to decode token"})
-		return
-	}
-
-	var claims map[string]interface{}
-	if err := json.Unmarshal(payload, &claims); err != nil {
-		log.Printf("Error parsing token claims: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to parse token claims"})
-		return
+		// Update cookies with new tokens
+		setAuthCookie(c, accessTokenCookie, refreshResponse.AccessToken, 86400)
+		setAuthCookie(c, refreshTokenCookie, refreshResponse.RefreshToken, 2592000)
 	}
 
 	userId, ok := claims["sub"].(string)
@@ -166,12 +115,9 @@ func SessionHandler(c *gin.Context) {
 			if membership.Roles != nil {
 				for _, role := range membership.Roles {
 					userRoles = append(userRoles, role.Name)
-					// Check for admin role (case-insensitive)
-					if strings.EqualFold(role.Name, "admin") || strings.EqualFold(role.Name, "administrator") {
-						isAdmin = true
-					}
 				}
 			}
+			isAdmin = isAdminMembership(membership)
 			break
 		}
 	}
@@ -212,20 +158,9 @@ func SessionHandler(c *gin.Context) {
 	})
 }
 
-// LogoutHandler clears the session cookies and redirects to ScaleKit logout URL
+// LogoutHandler revokes the user's Scalekit session, clears the session
+// cookies and redirects to the Scalekit logout URL.
 func LogoutHandler(c *gin.Context) {
-	// Get the ID token from cookies
-	idToken, err := c.Cookie("id_token")
-	if err != nil {
-		log.Printf("No ID token found in cookies: %v", err)
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Not authenticated"})
-		return
-	}
-
-	// Get UI URL for post-logout redirect
-	uiURL := getUIBaseURL(c)
-
-	// Get the global ScaleKit client
 	scalekitClient, err := GetScaleKitClient()
 	if err != nil {
 		log.Printf("Failed to get ScaleKit client: %v", err)
@@ -233,23 +168,73 @@ func LogoutHandler(c *gin.Context) {
 		return
 	}
 
-	// Generate logout URL with options
-	options := scalekit.LogoutUrlOptions{
-		IdTokenHint:           idToken,
-		PostLogoutRedirectUri: uiURL,
-	}
+	// Revoke first: clearing cookies alone leaves copied tokens working.
+	revokeCurrentSession(c, scalekitClient)
 
-	logoutURL, err := scalekitClient.GetLogoutUrl(options)
-	if err != nil {
-		log.Printf("Error generating logout URL: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to generate logout URL"})
+	idToken, _ := c.Cookie(idTokenCookie)
+	clearAuthCookies(c)
+
+	uiURL := getUIBaseURL(c)
+	if idToken == "" {
+		// No ID token to hint the Scalekit logout with; the session is
+		// already revoked, so go straight back to the app.
+		c.Redirect(http.StatusFound, uiURL)
 		return
 	}
 
-	c.SetCookie("auth_access_token", "", -1, "/", "", false, true)
-	c.SetCookie("auth_refresh_token", "", -1, "/", "", false, true)
-	c.SetCookie("id_token", "", -1, "/", "", false, false)
+	logoutURL, err := scalekitClient.GetLogoutUrl(scalekit.LogoutUrlOptions{
+		IdTokenHint:           idToken,
+		PostLogoutRedirectUri: uiURL,
+	})
+	if err != nil {
+		log.Printf("Error generating logout URL: %v", err)
+		c.Redirect(http.StatusFound, uiURL)
+		return
+	}
 
 	// Redirect to ScaleKit logout URL
 	c.Redirect(http.StatusFound, logoutURL.String())
+}
+
+// revokeCurrentSession revokes the Scalekit session behind the request's
+// tokens, so its access and refresh tokens stop working everywhere.
+func revokeCurrentSession(c *gin.Context, client scalekit.Scalekit) {
+	ctx := c.Request.Context()
+
+	claims, err := verifiedClaims(c)
+	if err != nil {
+		// Access tokens are short-lived. If it has expired, use the refresh
+		// token to get a current one, so we can still find the session.
+		refreshToken, cookieErr := c.Cookie(refreshTokenCookie)
+		if cookieErr != nil {
+			log.Printf("Logout: no valid token, nothing to revoke (%v)", err)
+			return
+		}
+		tokens, err := client.RefreshAccessToken(ctx, refreshToken)
+		if err != nil {
+			log.Printf("Logout: refresh token is no longer valid, nothing to revoke (%v)", err)
+			return
+		}
+		if claims, err = verifyAccessToken(ctx, tokens.AccessToken); err != nil {
+			log.Printf("Logout: refreshed access token is invalid: %v", err)
+			return
+		}
+	}
+
+	// Scalekit access tokens carry the session id in the "sid" claim.
+	if sessionID, err := getStringClaim(claims, "sid"); err == nil {
+		if _, err := client.Session().RevokeSession(ctx, sessionID); err != nil {
+			log.Printf("Logout: failed to revoke session %s: %v", sessionID, err)
+		}
+		return
+	}
+
+	userID, err := getStringClaim(claims, "sub")
+	if err != nil {
+		return
+	}
+	log.Printf("Logout: access token has no sid claim, revoking all sessions of user %s", userID)
+	if _, err := client.Session().RevokeAllUserSessions(ctx, userID); err != nil {
+		log.Printf("Logout: failed to revoke sessions of user %s: %v", userID, err)
+	}
 }

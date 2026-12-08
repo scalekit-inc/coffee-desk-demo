@@ -39,34 +39,30 @@ func getScaleKitConfig() (*ScaleKitConfig, error) {
 	}, nil
 }
 
-// UserInfo represents the user information from the token
+// UserInfo is the caller of a request, taken from their verified access token.
 type UserInfo struct {
-	OrganizationID string
+	UserID         string // Scalekit user id (sub), usr_…
+	OrganizationID string // Scalekit organization id (oid), org_…
 }
 
-// extractOrganizationID extracts the organization ID from the access token
+// extractOrganizationID verifies the access token cookie and returns the
+// caller's user and organization IDs from it.
 func extractOrganizationID(c *gin.Context) (*UserInfo, error) {
-	// Get the access token from the cookie
-	accessToken, err := c.Cookie("auth_access_token")
-	if err != nil {
-		return nil, fmt.Errorf("no access token found in cookies: %w", err)
-	}
-
-	// Decode JWT and extract claims
-	claims, err := decodeJwtPayload(accessToken)
+	claims, err := verifiedClaims(c)
 	if err != nil {
 		return nil, err
 	}
 
-	// Extract the organization ID (oid) from token claims
+	userID, err := getStringClaim(claims, "sub")
+	if err != nil {
+		return nil, err
+	}
 	organizationID, err := getStringClaim(claims, "oid")
 	if err != nil {
-		return nil, fmt.Errorf("no organization ID (oid) found in token claims")
+		return nil, err
 	}
 
-	return &UserInfo{
-		OrganizationID: organizationID,
-	}, nil
+	return &UserInfo{UserID: userID, OrganizationID: organizationID}, nil
 }
 
 // handleAuthError handles authentication errors consistently
@@ -155,12 +151,15 @@ func GetWorkspaceMembersHandler(c *gin.Context) {
 	})
 }
 
-// CreateWorkspaceMemberHandler creates a new user and adds them to the workspace
+// allowedMemberRoles are the roles an admin can give a new member. Keep this in
+// sync with the roles defined in your Scalekit environment.
+var allowedMemberRoles = map[string]bool{"admin": true, "member": true}
+
+// CreateWorkspaceMemberHandler creates a new user and adds them to the workspace.
+// Only admins of the organization can add members.
 func CreateWorkspaceMemberHandler(c *gin.Context) {
-	// Authenticate user and get organization ID
-	userInfo, err := extractOrganizationID(c)
-	if err != nil {
-		handleAuthError(c, err)
+	userInfo := requireOrgAdmin(c)
+	if userInfo == nil {
 		return
 	}
 
@@ -176,6 +175,11 @@ func CreateWorkspaceMemberHandler(c *gin.Context) {
 	if err := c.ShouldBindJSON(&requestBody); err != nil {
 		log.Printf("Invalid request body: %v", err)
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
+		return
+	}
+
+	if !allowedMemberRoles[requestBody.Role] {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid role"})
 		return
 	}
 
@@ -248,72 +252,78 @@ func CreateWorkspaceMemberHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"user_id": response.User.Id})
 }
 
-// DeleteWorkspaceMemberHandler deletes a user from the workspace
+// DeleteWorkspaceMemberHandler removes a member from the caller's workspace.
+// Only admins of the organization can remove members.
 func DeleteWorkspaceMemberHandler(c *gin.Context) {
-	if _, err := extractOrganizationID(c); err != nil {
-		handleAuthError(c, err)
+	userInfo := requireOrgAdmin(c)
+	if userInfo == nil {
 		return
 	}
 
 	memberID := c.Param("member_id")
-	if memberID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "member_id is required"})
-		return
-	}
-
-	// Get the global ScaleKit client
 	scalekitClient, err := GetScaleKitClient()
 	if err != nil {
 		handleInternalError(c, err)
 		return
 	}
+	ctx := c.Request.Context()
 
-	// Delete the user from Scalekit
-	if err := scalekitClient.User().DeleteUser(context.Background(), memberID); err != nil {
-		log.Printf("Error deleting user: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to delete user"})
+	// Only members of the caller's organization can be removed. Anyone else
+	// gets a 404, so the endpoint does not reveal which users exist.
+	isMember, err := isOrgMember(ctx, scalekitClient, userInfo.OrganizationID, memberID)
+	if err != nil {
+		handleInternalError(c, err)
+		return
+	}
+	if !isMember {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Member not found"})
 		return
 	}
 
-	// Delete user from local database
-	if err := database.DB.Where("external_id = ?", memberID).Delete(&database.User{}).Error; err != nil {
-		log.Printf("Error deleting user from local database: %v", err)
-		// Don't fail the request, just log the error
-		// The user was deleted from Scalekit successfully
+	// Remove the membership in this organization only. cascade=true also
+	// deletes the user when this was their last organization.
+	if err := scalekitClient.User().DeleteMembership(ctx, userInfo.OrganizationID, memberID, true); err != nil {
+		log.Printf("Error deleting membership: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to remove member"})
+		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"message": "User deleted successfully"})
+	// The local users table is shared by all organizations: delete the row
+	// only if the user no longer exists in Scalekit.
+	if _, err := scalekitClient.User().GetUser(ctx, memberID); isNotFound(err) {
+		if err := database.DB.Where("external_id = ?", memberID).Delete(&database.User{}).Error; err != nil {
+			log.Printf("Error deleting user from local database: %v", err)
+		}
+	}
+
+	c.JSON(http.StatusOK, gin.H{"message": "Member removed successfully"})
 }
 
-// ResendInviteHandler resends an invitation email for a pending member in the organization
+// ResendInviteHandler resends the invitation email to a pending member of the
+// caller's organization. Only admins of the organization can do this.
 func ResendInviteHandler(c *gin.Context) {
-	// Ensure user is authenticated (we don't strictly require org from token to match request now)
-	if _, err := extractOrganizationID(c); err != nil {
-		handleAuthError(c, err)
+	userInfo := requireOrgAdmin(c)
+	if userInfo == nil {
 		return
 	}
 
-	// Parse the request body
+	// The organization always comes from the token, never from the request body.
 	var req struct {
-		OrganizationID string `json:"organization_id" binding:"required"`
-		UserID         string `json:"user_id" binding:"required"`
+		UserID string `json:"user_id" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		log.Printf("Invalid resend invite request: %v", err)
-		c.JSON(http.StatusBadRequest, gin.H{"error": "organization_id and user_id are required"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "user_id is required"})
 		return
 	}
 
-	// Get ScaleKit client
 	scalekitClient, err := GetScaleKitClient()
 	if err != nil {
 		handleInternalError(c, err)
 		return
 	}
 
-	// Call SDK to resend invite
-	if _, err := scalekitClient.User().ResendInvite(context.Background(), req.OrganizationID, req.UserID); err != nil {
-		log.Printf("Error resending invite (org=%s user=%s): %v", req.OrganizationID, req.UserID, err)
+	if _, err := scalekitClient.User().ResendInvite(c.Request.Context(), userInfo.OrganizationID, req.UserID); err != nil {
+		log.Printf("Error resending invite (org=%s user=%s): %v", userInfo.OrganizationID, req.UserID, err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to resend invite"})
 		return
 	}
@@ -323,13 +333,12 @@ func ResendInviteHandler(c *gin.Context) {
 
 // UpdateUserProfileHandler handles updating user profile information
 func UpdateUserProfileHandler(c *gin.Context) {
-	// Get the access token from the cookie
-	accessToken, err := c.Cookie("auth_access_token")
+	userInfo, err := extractOrganizationID(c)
 	if err != nil {
-		log.Printf("No access token found in cookies: %v", err)
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Not authenticated"})
+		handleAuthError(c, err)
 		return
 	}
+	userID := userInfo.UserID
 
 	// Parse the request body
 	var requestBody struct {
@@ -341,22 +350,6 @@ func UpdateUserProfileHandler(c *gin.Context) {
 	if err := c.ShouldBindJSON(&requestBody); err != nil {
 		log.Printf("Invalid request body: %v", err)
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
-		return
-	}
-
-	// Decode JWT and extract claims
-	claims, err := decodeJwtPayload(accessToken)
-	if err != nil {
-		log.Printf("Error decoding token: %v", err)
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid token"})
-		return
-	}
-
-	// Extract the user ID (sub) from token claims
-	userID, err := getStringClaim(claims, "sub")
-	if err != nil {
-		log.Printf("No user ID (sub) found in token claims")
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid token claims - no user ID"})
 		return
 	}
 
