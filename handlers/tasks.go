@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"coffee-desk-demo/database"
+	"log"
 	"net/http"
 	"strconv"
 
@@ -30,6 +31,14 @@ type UpdateTaskRequest struct {
 	AssigneeID  *string `json:"assignee_id,omitempty"`
 }
 
+// validStatuses are the task statuses accepted by the status filter.
+var validStatuses = map[database.Status]bool{
+	database.StatusBacklog:    true,
+	database.StatusTodo:       true,
+	database.StatusInProgress: true,
+	database.StatusDone:       true,
+}
+
 // GetTasksHandler handles fetching all tasks for an organization
 func GetTasksHandler(c *gin.Context) {
 	// Authenticate user and get organization ID
@@ -42,10 +51,6 @@ func GetTasksHandler(c *gin.Context) {
 	// Parse query parameters
 	page := 1
 	limit := 20
-	projectID := c.Query("project_id")
-	status := c.Query("status")
-	assigneeID := c.Query("assignee_id")
-
 	if pageStr := c.Query("page"); pageStr != "" {
 		if p, err := strconv.Atoi(pageStr); err == nil && p > 0 {
 			page = p
@@ -59,24 +64,41 @@ func GetTasksHandler(c *gin.Context) {
 
 	offset := (page - 1) * limit
 
+	// Validate the filters before they reach the database: a malformed value
+	// is a 400, not a database error.
+	filters := map[string]interface{}{}
+	if projectID := c.Query("project_id"); projectID != "" {
+		projectUUID, err := uuid.Parse(projectID)
+		if err != nil {
+			log.Printf("List tasks: rejected filter project_id=%q", projectID)
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid project_id"})
+			return
+		}
+		filters["project_id"] = projectUUID
+	}
+	if status := c.Query("status"); status != "" {
+		if !validStatuses[database.Status(status)] {
+			log.Printf("List tasks: rejected filter status=%q", status)
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid status"})
+			return
+		}
+		filters["status"] = status
+	}
+	if assigneeID := c.Query("assignee_id"); assigneeID != "" {
+		assigneeUUID, err := uuid.Parse(assigneeID)
+		if err != nil {
+			log.Printf("List tasks: rejected filter assignee_id=%q", assigneeID)
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid assignee_id"})
+			return
+		}
+		filters["assignee_id"] = assigneeUUID
+	}
+
 	// Query tasks
 	var tasks []database.Task
 	var total int64
 
-	query := database.DB.Where("organization_id = ?", userInfo.OrganizationID)
-
-	// Apply filters
-	if projectID != "" {
-		if projectUUID, err := uuid.Parse(projectID); err == nil {
-			query = query.Where("project_id = ?", projectUUID)
-		}
-	}
-	if status != "" {
-		query = query.Where("status = ?", status)
-	}
-	if assigneeID != "" {
-		query = query.Where("assignee_id = ?", assigneeID)
-	}
+	query := database.DB.Where("organization_id = ?", userInfo.OrganizationID).Where(filters)
 
 	// Count total
 	if err := query.Model(&database.Task{}).Count(&total).Error; err != nil {
@@ -118,47 +140,26 @@ func CreateTaskHandler(c *gin.Context) {
 		return
 	}
 
-	// Parse project_id if provided (can be UUID or project name)
+	// project_id can be a UUID or a project name; assignee_id can be a UUID or
+	// an email. Both must belong to the caller's organization.
 	var projectID *uuid.UUID
 	if req.ProjectID != "" {
-		// Try to parse as UUID first
-		if parsedID, err := uuid.Parse(req.ProjectID); err == nil {
-			projectID = &parsedID
-		} else {
-			// If not a UUID, treat as project name and look up project
-			var project database.Project
-			if err := database.DB.Where("name = ? AND organization_id = ?", req.ProjectID, userInfo.OrganizationID).
-				First(&project).Error; err != nil {
-				if err == gorm.ErrRecordNotFound {
-					c.JSON(http.StatusBadRequest, gin.H{"error": "Project not found with name: " + req.ProjectID})
-					return
-				}
-				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to look up project"})
-				return
-			}
-			projectID = &project.ID
+		id, err := resolveOrgProject(userInfo.OrganizationID, req.ProjectID)
+		if err != nil {
+			writeLookupError(c, "Project", err)
+			return
 		}
+		projectID = &id
 	}
 
-	// Parse assignee_id if provided (can be UUID or email)
 	var assigneeID *uuid.UUID
 	if req.AssigneeID != "" {
-		// Try to parse as UUID first
-		if parsedID, err := uuid.Parse(req.AssigneeID); err == nil {
-			assigneeID = &parsedID
-		} else {
-			// If not a UUID, treat as email and look up user
-			var user database.User
-			if err := database.DB.Where("email = ?", req.AssigneeID).First(&user).Error; err != nil {
-				if err == gorm.ErrRecordNotFound {
-					c.JSON(http.StatusBadRequest, gin.H{"error": "User not found with email: " + req.AssigneeID})
-					return
-				}
-				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to look up user"})
-				return
-			}
-			assigneeID = &user.ID
+		id, err := resolveOrgUser(c.Request.Context(), userInfo.OrganizationID, req.AssigneeID)
+		if err != nil {
+			writeLookupError(c, "Assignee", err)
+			return
 		}
+		assigneeID = &id
 	}
 
 	// Create task
@@ -178,7 +179,7 @@ func CreateTaskHandler(c *gin.Context) {
 	}
 
 	// Load project info for response
-	if err := database.DB.Preload("Project").First(&task, task.ID).Error; err != nil {
+	if err := database.DB.Preload("Project").Where("id = ? AND organization_id = ?", task.ID, userInfo.OrganizationID).First(&task).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch created task"})
 		return
 	}
@@ -274,49 +275,28 @@ func UpdateTaskHandler(c *gin.Context) {
 	}
 	if req.ProjectID != nil {
 		if *req.ProjectID == "" {
-			// Set to nil if empty string
 			updates["project_id"] = nil
 		} else {
-			// Try to parse as UUID first
-			if parsedID, err := uuid.Parse(*req.ProjectID); err == nil {
-				updates["project_id"] = parsedID
-			} else {
-				// If not a UUID, treat as project name and look up project
-				var project database.Project
-				if err := database.DB.Where("name = ? AND organization_id = ?", *req.ProjectID, userInfo.OrganizationID).
-					First(&project).Error; err != nil {
-					if err == gorm.ErrRecordNotFound {
-						c.JSON(http.StatusBadRequest, gin.H{"error": "Project not found with name: " + *req.ProjectID})
-						return
-					}
-					c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to look up project"})
-					return
-				}
-				updates["project_id"] = project.ID
+			id, err := resolveOrgProject(userInfo.OrganizationID, *req.ProjectID)
+			if err != nil {
+				writeLookupError(c, "Project", err)
+				return
 			}
+			updates["project_id"] = id
 		}
 	}
 	if req.AssigneeID != nil {
 		if *req.AssigneeID == "" {
-			// Set to nil if empty string
 			updates["assignee_id"] = nil
-		} else {
-			// Try to parse as UUID first
-			if parsedID, err := uuid.Parse(*req.AssigneeID); err == nil {
-				updates["assignee_id"] = parsedID
-			} else {
-				// If not a UUID, treat as email and look up user
-				var user database.User
-				if err := database.DB.Where("email = ?", *req.AssigneeID).First(&user).Error; err != nil {
-					if err == gorm.ErrRecordNotFound {
-						c.JSON(http.StatusBadRequest, gin.H{"error": "User not found with email: " + *req.AssigneeID})
-						return
-					}
-					c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to look up user"})
-					return
-				}
-				updates["assignee_id"] = user.ID
+		} else if task.AssigneeID == nil || *req.AssigneeID != task.AssigneeID.String() {
+			// Only a new assignee needs the org check: the edit form sends the
+			// current one back on every save, even after they left the org.
+			id, err := resolveOrgUser(c.Request.Context(), userInfo.OrganizationID, *req.AssigneeID)
+			if err != nil {
+				writeLookupError(c, "Assignee", err)
+				return
 			}
+			updates["assignee_id"] = id
 		}
 	}
 
@@ -327,7 +307,7 @@ func UpdateTaskHandler(c *gin.Context) {
 	}
 
 	// Fetch updated task with project info
-	if err := database.DB.Preload("Project").Where("id = ?", taskID).First(&task).Error; err != nil {
+	if err := database.DB.Preload("Project").Where("id = ? AND organization_id = ?", taskID, userInfo.OrganizationID).First(&task).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch updated task"})
 		return
 	}

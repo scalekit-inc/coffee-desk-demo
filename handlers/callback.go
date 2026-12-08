@@ -53,12 +53,9 @@ func CallbackHandler(c *gin.Context) {
 
 	log.Printf("Successfully obtained tokens and user info")
 
-	// TODO: Handle the user info and tokens as needed
-	// For demo: set cookies and redirect
-	// In production, to set secure, httpOnly, and other cookie options
-	c.SetCookie("auth_access_token", accessToken, 86400, "/", "", false, true)
-	c.SetCookie("auth_refresh_token", refreshToken, 2592000, "/", "", false, true)
-	c.SetCookie("id_token", idToken, 86400, "/", "", false, false)
+	setAuthCookie(c, accessTokenCookie, accessToken, 86400)
+	setAuthCookie(c, refreshTokenCookie, refreshToken, 2592000)
+	setAuthCookie(c, idTokenCookie, idToken, 86400)
 
 	// Get UI URL from environment variable, fallback to default if not set
 	uiURL := os.Getenv("UI_URL")
@@ -71,7 +68,9 @@ func CallbackHandler(c *gin.Context) {
 		uiURL = protocol + "://" + c.Request.Host
 	}
 
-	// Decode the access token to check for xoid
+	// Read the claims without verifying the signature. This is safe only here:
+	// the token came straight from Scalekit over TLS in the code exchange above,
+	// not from the browser. Everywhere else, use verifyAccessToken.
 	token, _, err := jwt.NewParser().ParseUnverified(accessToken, jwt.MapClaims{})
 	if err != nil {
 		log.Printf("Error parsing access token: %v", err)

@@ -56,169 +56,71 @@ type UserGroup struct {
 	Name string `json:"name"`
 }
 
-// ScalekitWebhookHandler - Main webhook endpoint handler
+// maxWebhookBodyBytes caps how much of a webhook request body is read.
+const maxWebhookBodyBytes = 1 << 20
+
+// ScalekitWebhookHandler receives Scalekit webhook events. It processes an
+// event only if its signature is valid and its id has not been seen before.
 func ScalekitWebhookHandler(c *gin.Context) {
-	log.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-	log.Printf("🎯 WEBHOOK HANDLER STARTED")
-	log.Printf("   Method: %s", c.Request.Method)
-	log.Printf("   Path: %s", c.Request.URL.Path)
-	log.Printf("   Remote Address: %s", c.Request.RemoteAddr)
-	log.Printf("   User-Agent: %s", c.GetHeader("User-Agent"))
-
-	// 🔍 LOG KEY HEADERS
-	log.Println("\n📋 WEBHOOK HEADERS:")
-	webhookHeaders := []string{
-		"Webhook-Id", "Webhook-Timestamp", "Webhook-Signature",
-		"Svix-Id", "Svix-Timestamp", "Svix-Signature",
-		"Content-Type", "User-Agent",
+	// Without the secret we cannot tell real events from forged ones, so refuse
+	// them all rather than process unsigned events.
+	webhookSecret := os.Getenv("SCALEKIT_WEBHOOK_SECRET")
+	if webhookSecret == "" {
+		log.Printf("ERROR: SCALEKIT_WEBHOOK_SECRET is not set; refusing webhook")
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Webhooks are not configured"})
+		return
 	}
-	for _, header := range webhookHeaders {
-		if value := c.GetHeader(header); value != "" {
-			log.Printf("   %s: %s", header, truncate(value, 60))
-		}
-	}
-	log.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
 
-	defer func() {
-		if r := recover(); r != nil {
-			log.Printf("🚨 PANIC RECOVERED: %v", r)
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
-		}
-	}()
+	webhookID := c.GetHeader("webhook-id")
 
-	// Step 1: Read body
-	log.Printf("\n📖 Step 1: Reading request body...")
-	body, err := io.ReadAll(c.Request.Body)
+	// Read one byte past the cap so an oversized body is refused, not truncated.
+	body, err := io.ReadAll(io.LimitReader(c.Request.Body, maxWebhookBodyBytes+1))
 	if err != nil {
-		log.Printf("❌ Error reading webhook body: %v", err)
+		log.Printf("Webhook %q from %s: cannot read body: %v", webhookID, c.ClientIP(), err)
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Error reading request body"})
 		return
 	}
-	log.Printf("✅ Body read successfully (%d bytes)", len(body))
-
-	// Step 2: Get webhook secret
-	log.Printf("\n🔑 Step 2: Checking webhook secret...")
-	webhookSecret := os.Getenv("SCALEKIT_WEBHOOK_SECRET")
-	if webhookSecret == "" {
-		log.Printf("⚠️  WARNING: No webhook secret configured")
-		log.Printf("   Set SCALEKIT_WEBHOOK_SECRET in your environment")
-	} else {
-		log.Printf("✅ Webhook secret configured")
+	if len(body) > maxWebhookBodyBytes {
+		log.Printf("Webhook %q from %s: body over %d bytes", webhookID, c.ClientIP(), maxWebhookBodyBytes)
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "Request body too large"})
+		return
 	}
 
-	// Step 3: Verify signature
-	if webhookSecret != "" {
-		log.Printf("\n🔐 Step 3: Verifying webhook signature...")
-
-		wh, err := svix.NewWebhook(webhookSecret)
-		if err != nil {
-			log.Printf("❌ Error creating webhook verifier: %v", err)
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
-			return
-		}
-
-		err = wh.Verify(body, c.Request.Header)
-		if err != nil {
-			log.Printf("❌ Signature verification FAILED: %v", err)
-			c.JSON(http.StatusUnauthorized, gin.H{
-				"error": "Invalid webhook signature",
-			})
-			return
-		}
-
-		log.Printf("✅ Webhook signature verified!")
+	wh, err := svix.NewWebhook(webhookSecret)
+	if err != nil {
+		log.Printf("ERROR: invalid SCALEKIT_WEBHOOK_SECRET: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
+		return
 	}
 
-	// Step 4: Parse event
-	log.Printf("\n🔍 Step 4: Parsing webhook event...")
+	// Verify checks the signature over the message id, timestamp and body, and
+	// rejects timestamps more than 5 minutes away from now.
+	if err := wh.Verify(body, c.Request.Header); err != nil {
+		log.Printf("Webhook %q from %s: signature verification failed: %v", webhookID, c.ClientIP(), err)
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid webhook signature"})
+		return
+	}
+
 	var event ScalekitWebhookEvent
-	if err := json.Unmarshal(body, &event); err != nil {
-		log.Printf("❌ Failed to parse webhook event: %v", err)
+	if err := json.Unmarshal(body, &event); err != nil || event.ID == "" {
+		log.Printf("Webhook %q from %s: malformed event (err=%v)", webhookID, c.ClientIP(), err)
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid event format"})
 		return
 	}
 
-	log.Printf("✅ Event parsed successfully!")
-	log.Printf("   📌 Event ID: %s", event.ID)
-	log.Printf("   📌 Event Type: %s", event.Type)
-	log.Printf("   📌 Organization: %s", event.OrganizationID)
+	// A signed request can be sent again within the 5-minute window (a replay,
+	// or a retry after a lost response). Process each event id only once, and
+	// answer 200 so the sender stops retrying.
+	if !claimEvent(event.ID) {
+		log.Printf("Webhook event %s already processed, ignoring", event.ID)
+		c.JSON(http.StatusOK, gin.H{"status": "duplicate", "event_id": event.ID})
+		return
+	}
 
-	// Step 5: Process async
-	log.Printf("\n🚀 Step 5: Processing event asynchronously...")
+	log.Printf("Webhook event %s (%s) received", event.ID, event.Type)
 	go processWebhookAsync(event)
 
-	// Step 6: Respond immediately
-	log.Printf("✅ Step 6: Sending 200 OK")
-	log.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n")
-
-	c.JSON(http.StatusOK, gin.H{
-		"status":   "received",
-		"event_id": event.ID,
-	})
-}
-
-// extractSvixHeaders extracts Svix webhook headers (supports both formats)
-func extractSvixHeaders(c *gin.Context) map[string]string {
-	headers := make(map[string]string)
-
-	// Svix supports TWO header formats:
-	// 1. Standard format: Webhook-Id, Webhook-Timestamp, Webhook-Signature
-	// 2. Legacy format: Svix-Id, Svix-Timestamp, Svix-Signature
-
-	// Try standard format first (Webhook-*)
-	if id := c.GetHeader("Webhook-Id"); id != "" {
-		headers["svix-id"] = id
-		log.Printf("   Found Webhook-Id: %s", id)
-	}
-	if timestamp := c.GetHeader("Webhook-Timestamp"); timestamp != "" {
-		headers["svix-timestamp"] = timestamp
-		log.Printf("   Found Webhook-Timestamp: %s", timestamp)
-	}
-	if signature := c.GetHeader("Webhook-Signature"); signature != "" {
-		headers["svix-signature"] = signature
-		log.Printf("   Found Webhook-Signature: %s", truncate(signature, 50))
-	}
-
-	// Try legacy format (Svix-*) if standard format not found
-	if headers["svix-id"] == "" {
-		if id := c.GetHeader("Svix-Id"); id != "" {
-			headers["svix-id"] = id
-			log.Printf("   Found Svix-Id: %s", id)
-		}
-	}
-	if headers["svix-timestamp"] == "" {
-		if timestamp := c.GetHeader("Svix-Timestamp"); timestamp != "" {
-			headers["svix-timestamp"] = timestamp
-			log.Printf("   Found Svix-Timestamp: %s", timestamp)
-		}
-	}
-	if headers["svix-signature"] == "" {
-		if signature := c.GetHeader("Svix-Signature"); signature != "" {
-			headers["svix-signature"] = signature
-			log.Printf("   Found Svix-Signature: %s", truncate(signature, 50))
-		}
-	}
-
-	return headers
-}
-
-// stringOrEmpty returns the string or "(empty)" for logging
-func stringOrEmpty(s string) string {
-	if s == "" {
-		return "(empty)"
-	}
-	if len(s) > 50 {
-		return s[:50] + "..."
-	}
-	return s
-}
-
-// truncate truncates a string to maxLen characters
-func truncate(s string, maxLen int) string {
-	if len(s) <= maxLen {
-		return s
-	}
-	return s[:maxLen] + "..."
+	c.JSON(http.StatusOK, gin.H{"status": "received", "event_id": event.ID})
 }
 
 // Process webhook events asynchronously
@@ -283,24 +185,38 @@ func processWebhookAsync(event ScalekitWebhookEvent) {
 }
 
 // ============================================
-// In-memory processed event tracker (replace with DB for persistence)
+// Processed event ids, kept in memory for 10 minutes. Svix rejects deliveries
+// whose timestamp is more than 5 minutes old, so a replay of a signed request
+// falls inside that window. Ids are only deduplicated within those 10 minutes:
+// an event delivered again later is processed again.
+// If you run more than one instance, store ids in a shared database table with
+// a unique constraint instead.
+const processedEventTTL = 10 * time.Minute
+
 var processedEvents = struct {
 	sync.Mutex
-	events map[string]struct{}
-}{events: make(map[string]struct{})}
+	seen map[string]time.Time
+}{seen: make(map[string]time.Time)}
 
-// Checks if event has been processed already
-func isEventProcessed(eventID string) bool {
+// claimEvent records eventID and reports whether this is the first time it was
+// seen. The check and the record happen under one lock, so two concurrent
+// deliveries of the same event cannot both be processed.
+func claimEvent(eventID string) bool {
 	processedEvents.Lock()
 	defer processedEvents.Unlock()
-	_, ok := processedEvents.events[eventID]
-	return ok
-}
 
-func markEventProcessed(eventID string) {
-	processedEvents.Lock()
-	defer processedEvents.Unlock()
-	processedEvents.events[eventID] = struct{}{}
+	now := time.Now()
+	for id, seenAt := range processedEvents.seen {
+		if now.Sub(seenAt) > processedEventTTL {
+			delete(processedEvents.seen, id)
+		}
+	}
+
+	if _, ok := processedEvents.seen[eventID]; ok {
+		return false
+	}
+	processedEvents.seen[eventID] = now
+	return true
 }
 
 // ============================================
@@ -491,41 +407,4 @@ func ensureOrganizationExists(externalOrgID string) error {
 
 	log.Printf("   ✅ Organization created successfully (ID: %s)", org.ID)
 	return nil
-}
-
-// Add this route for testing
-func TestWebhookHeaders(c *gin.Context) {
-	log.Println("\n🔬 WEBHOOK HEADER DIAGNOSTIC")
-	log.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-
-	log.Println("📋 All Headers Received:")
-	headerCount := 0
-	for name, values := range c.Request.Header {
-		for _, value := range values {
-			headerCount++
-			log.Printf("   [%d] %s: %s", headerCount, name, value)
-		}
-	}
-
-	log.Println("\n🔍 Svix Header Check:")
-	svixHeaders := []string{"svix-id", "svix-timestamp", "svix-signature"}
-	for _, header := range svixHeaders {
-		value := c.GetHeader(header)
-		if value != "" {
-			log.Printf("   ✅ %s: %s", header, value)
-		} else {
-			log.Printf("   ❌ %s: MISSING", header)
-		}
-	}
-
-	body, _ := io.ReadAll(c.Request.Body)
-	log.Printf("\n📦 Body (%d bytes): %s", len(body), string(body))
-
-	log.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-
-	c.JSON(200, gin.H{
-		"headers_received": headerCount,
-		"has_svix_headers": c.GetHeader("svix-id") != "",
-		"body_size":        len(body),
-	})
 }

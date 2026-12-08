@@ -17,10 +17,9 @@ import (
 
 // UpdateWorkspaceHandler handles updating workspace/organization details
 func UpdateWorkspaceHandler(c *gin.Context) {
-	// Authenticate user and get organization ID
-	userInfo, err := extractOrganizationID(c)
-	if err != nil {
-		handleAuthError(c, err)
+	// Admins only: renames the organization.
+	userInfo := requireOrgAdmin(c)
+	if userInfo == nil {
 		return
 	}
 
@@ -80,11 +79,9 @@ func UpdateWorkspaceHandler(c *gin.Context) {
 
 // CreateWorkspaceHandler handles creating a new workspace/organization
 func CreateWorkspaceHandler(c *gin.Context) {
-	// Get the access token from the cookie
-	accessToken, err := c.Cookie("auth_access_token")
+	userID, err := verifiedUserID(c)
 	if err != nil {
-		log.Printf("No access token found in cookies: %v", err)
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Not authenticated"})
+		handleAuthError(c, err)
 		return
 	}
 
@@ -102,22 +99,6 @@ func CreateWorkspaceHandler(c *gin.Context) {
 	// Validate workspace name
 	if requestBody.WorkspaceName == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Workspace name cannot be empty"})
-		return
-	}
-
-	// Decode JWT and extract claims
-	claims, err := decodeJwtPayload(accessToken)
-	if err != nil {
-		log.Printf("Error decoding token: %v", err)
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid token"})
-		return
-	}
-
-	// Extract the user ID (sub) from token claims
-	userID, err := getStringClaim(claims, "sub")
-	if err != nil {
-		log.Printf("No user ID (sub) found in token claims")
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid token claims - no user ID"})
 		return
 	}
 
@@ -217,10 +198,9 @@ func CreateWorkspaceHandler(c *gin.Context) {
 
 // CreateDomainsHandler handles creating allowed email domains for the workspace
 func CreateDomainsHandler(c *gin.Context) {
-	// Authenticate user and get organization ID
-	userInfo, err := extractOrganizationID(c)
-	if err != nil {
-		handleAuthError(c, err)
+	// Admins only: anyone with an allowed email domain can join the organization.
+	userInfo := requireOrgAdmin(c)
+	if userInfo == nil {
 		return
 	}
 
@@ -336,10 +316,9 @@ func GetDomainsHandler(c *gin.Context) {
 
 // DeleteDomainHandler handles deleting a domain from the workspace
 func DeleteDomainHandler(c *gin.Context) {
-	// Authenticate user and get organization ID
-	userInfo, err := extractOrganizationID(c)
-	if err != nil {
-		handleAuthError(c, err)
+	// Admins only: changes who can join the organization.
+	userInfo := requireOrgAdmin(c)
+	if userInfo == nil {
 		return
 	}
 
