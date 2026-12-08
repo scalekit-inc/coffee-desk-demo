@@ -109,6 +109,7 @@ func isOrgMemberByEmail(ctx context.Context, client scalekit.Scalekit, orgID, em
 // to resolve: 400 when it is not in the organization, 500 otherwise.
 func writeLookupError(c *gin.Context, what string, err error) {
 	if errors.Is(err, errNotFound) {
+		log.Printf("%s %s: %s not found in the caller's org", c.Request.Method, c.FullPath(), what)
 		c.JSON(http.StatusBadRequest, gin.H{"error": what + " not found"})
 		return
 	}
