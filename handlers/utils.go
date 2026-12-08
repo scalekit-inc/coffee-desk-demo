@@ -42,7 +42,7 @@ func getUIBaseURL(c *gin.Context) string {
 	uiURL := os.Getenv("UI_URL")
 	if uiURL == "" {
 		protocol := "https"
-		if strings.Contains(c.Request.Host, "localhost") {
+		if strings.Contains(c.Request.Host, "localhost") || strings.HasPrefix(c.Request.Host, "127.0.0.1") {
 			protocol = "http"
 		}
 		uiURL = protocol + "://" + c.Request.Host

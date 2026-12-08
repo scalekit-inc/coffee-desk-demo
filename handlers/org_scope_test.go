@@ -172,3 +172,60 @@ func TestDeleteMemberLocalRow(t *testing.T) {
 		}
 	})
 }
+
+func TestResolveOrgUserWithoutScalekitID(t *testing.T) {
+	useFakeScalekit(t)
+	useTestDB(t)
+	// Users synced by SCIM have the directory's id, not a usr_ id: they are
+	// checked against the org's member list by email.
+	scim := database.User{ExternalID: "dirusr_42", Email: "USR_BOTH@example.com"}
+	stranger := database.User{ExternalID: "dirusr_43", Email: "usr_other@example.com"}
+	for _, u := range []*database.User{&scim, &stranger} {
+		if err := database.DB.Create(u).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	if id, err := resolveOrgUser(ctx, orgA, scim.ID.String()); err != nil || id != scim.ID {
+		t.Errorf("SCIM member of orgA: id=%v err=%v", id, err)
+	}
+	if _, err := resolveOrgUser(ctx, orgA, stranger.ID.String()); !errors.Is(err, errNotFound) {
+		t.Errorf("SCIM user of orgB only: err = %v, want errNotFound", err)
+	}
+}
+
+func TestUpdateKeepsAssigneeWhoLeftOrg(t *testing.T) {
+	fake := useFakeScalekit(t)
+	useTestDB(t)
+	f := seedOrgs(t)
+
+	task := database.Task{OrganizationID: orgA, Name: "Old", Priority: "P1", Status: "Todo", AssigneeID: &f.userA.ID}
+	if err := database.DB.Create(&task).Error; err != nil {
+		t.Fatal(err)
+	}
+	f.projectA.OwnerID = &f.userA.ID
+	if err := database.DB.Save(&f.projectA).Error; err != nil {
+		t.Fatal(err)
+	}
+	// The assignee leaves orgA. Editing other fields, with the form sending
+	// the unchanged assignee back, must still work.
+	delete(fake.users, "usr_member")
+	token := accessToken(t, "usr_admin", orgA)
+
+	w := request(UpdateTaskHandler, "PUT", "/api/tasks/"+task.ID.String(), "/api/tasks/:id", token,
+		`{"name":"Renamed","assignee_id":"`+f.userA.ID.String()+`"}`)
+	if w.Code != http.StatusOK {
+		t.Errorf("task update with unchanged assignee: status = %d, want 200: %s", w.Code, w.Body)
+	}
+	w = request(UpdateProjectHandler, "PUT", "/api/projects/"+f.projectA.ID.String(), "/api/projects/:id", token,
+		`{"name":"Renamed","owner_id":"`+f.userA.ID.String()+`"}`)
+	if w.Code != http.StatusOK {
+		t.Errorf("project update with unchanged owner: status = %d, want 200: %s", w.Code, w.Body)
+	}
+	// Assigning them anew is still refused.
+	w = request(UpdateTaskHandler, "PUT", "/api/tasks/"+f.taskA.ID.String(), "/api/tasks/:id", token,
+		`{"assignee_id":"`+f.userA.ID.String()+`"}`)
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("assigning a former member: status = %d, want 400", w.Code)
+	}
+}

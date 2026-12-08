@@ -71,9 +71,18 @@ func ScalekitWebhookHandler(c *gin.Context) {
 		return
 	}
 
-	body, err := io.ReadAll(io.LimitReader(c.Request.Body, maxWebhookBodyBytes))
+	webhookID := c.GetHeader("webhook-id")
+
+	// Read one byte past the cap so an oversized body is refused, not truncated.
+	body, err := io.ReadAll(io.LimitReader(c.Request.Body, maxWebhookBodyBytes+1))
 	if err != nil {
+		log.Printf("Webhook %q from %s: cannot read body: %v", webhookID, c.ClientIP(), err)
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Error reading request body"})
+		return
+	}
+	if len(body) > maxWebhookBodyBytes {
+		log.Printf("Webhook %q from %s: body over %d bytes", webhookID, c.ClientIP(), maxWebhookBodyBytes)
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "Request body too large"})
 		return
 	}
 
@@ -87,13 +96,14 @@ func ScalekitWebhookHandler(c *gin.Context) {
 	// Verify checks the signature over the message id, timestamp and body, and
 	// rejects timestamps more than 5 minutes away from now.
 	if err := wh.Verify(body, c.Request.Header); err != nil {
-		log.Printf("Webhook signature verification failed: %v", err)
+		log.Printf("Webhook %q from %s: signature verification failed: %v", webhookID, c.ClientIP(), err)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid webhook signature"})
 		return
 	}
 
 	var event ScalekitWebhookEvent
 	if err := json.Unmarshal(body, &event); err != nil || event.ID == "" {
+		log.Printf("Webhook %q from %s: malformed event (err=%v)", webhookID, c.ClientIP(), err)
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid event format"})
 		return
 	}
@@ -175,8 +185,10 @@ func processWebhookAsync(event ScalekitWebhookEvent) {
 }
 
 // ============================================
-// Processed event ids, kept in memory. Svix rejects deliveries older than 5
-// minutes, so an id only needs to be remembered a little longer than that.
+// Processed event ids, kept in memory for 10 minutes. Svix rejects deliveries
+// whose timestamp is more than 5 minutes old, so a replay of a signed request
+// falls inside that window. Ids are only deduplicated within those 10 minutes:
+// an event delivered again later is processed again.
 // If you run more than one instance, store ids in a shared database table with
 // a unique constraint instead.
 const processedEventTTL = 10 * time.Minute

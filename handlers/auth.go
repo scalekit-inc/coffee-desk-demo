@@ -9,6 +9,8 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
+	"slices"
 	"strings"
 
 	"connectrpc.com/connect"
@@ -25,7 +27,8 @@ const (
 )
 
 // verifyAccessToken checks the token's RS256 signature against the Scalekit
-// environment's JWKS and its expiry, and only then returns its claims.
+// environment's JWKS, its expiry and that it was issued to this app (aud), and
+// only then returns its claims.
 //
 // Always read claims through this function: a JWT payload is only
 // base64-encoded, so anyone can edit it. An invalid, expired, unsigned or
@@ -39,17 +42,51 @@ func verifyAccessToken(ctx context.Context, token string) (map[string]interface{
 	if err != nil {
 		return nil, fmt.Errorf("invalid access token: %w", err)
 	}
+	// The environment signs tokens for all of its clients: accept only ours.
+	if !slices.Contains(claims.Audience, os.Getenv("SCALEKIT_CLIENT_ID")) {
+		return nil, fmt.Errorf("access token was issued to another client: %v", claims.Audience)
+	}
 	return claims.Claims, nil
 }
 
-// verifiedClaims returns the verified claims of the access token cookie.
+// verifiedClaims returns the verified claims of the caller's access token.
+// Access tokens are short-lived: when the cookie's token has expired, it is
+// refreshed with the refresh token cookie and both cookies are updated, so
+// every handler refreshes the same way.
 func verifiedClaims(c *gin.Context) (map[string]interface{}, error) {
-	token, err := c.Cookie(accessTokenCookie)
-	if err != nil {
-		return nil, fmt.Errorf("no access token cookie: %w", err)
+	// A handler may ask more than once per request: verify (and refresh) once.
+	if claims, ok := c.Get(verifiedClaimsKey); ok {
+		return claims.(map[string]interface{}), nil
 	}
-	return verifyAccessToken(c.Request.Context(), token)
+
+	ctx := c.Request.Context()
+	token, _ := c.Cookie(accessTokenCookie)
+	claims, err := verifyAccessToken(ctx, token)
+	if err != nil {
+		refreshToken, cookieErr := c.Cookie(refreshTokenCookie)
+		if cookieErr != nil || refreshToken == "" {
+			return nil, err
+		}
+		client, clientErr := GetScaleKitClient()
+		if clientErr != nil {
+			return nil, clientErr
+		}
+		tokens, refreshErr := client.RefreshAccessToken(ctx, refreshToken)
+		if refreshErr != nil {
+			return nil, fmt.Errorf("%v; refresh failed: %w", err, refreshErr)
+		}
+		if claims, err = verifyAccessToken(ctx, tokens.AccessToken); err != nil {
+			return nil, fmt.Errorf("refreshed token: %w", err)
+		}
+		setAuthCookie(c, accessTokenCookie, tokens.AccessToken, 86400)
+		setAuthCookie(c, refreshTokenCookie, tokens.RefreshToken, 2592000)
+	}
+
+	c.Set(verifiedClaimsKey, claims)
+	return claims, nil
 }
+
+const verifiedClaimsKey = "verifiedClaims"
 
 // verifiedUserID returns the Scalekit user id (sub) of the verified access token cookie.
 func verifiedUserID(c *gin.Context) (string, error) {
@@ -91,6 +128,7 @@ func isNotFound(err error) bool {
 func isOrgMember(ctx context.Context, client scalekit.Scalekit, orgID, userID string) (bool, error) {
 	resp, err := client.User().GetUser(ctx, userID)
 	if isNotFound(err) {
+		log.Printf("isOrgMember: user=%s not found in Scalekit (%s), treated as non-member of org=%s", userID, connect.CodeOf(err), orgID)
 		return false, nil
 	}
 	if err != nil {
@@ -115,14 +153,14 @@ func requireOrgAdmin(c *gin.Context) *UserInfo {
 		return nil
 	}
 	resp, err := client.User().GetUser(c.Request.Context(), userInfo.UserID)
-	if err != nil {
-		handleInternalError(c, err)
+	if err != nil && !isNotFound(err) {
+		handleInternalError(c, fmt.Errorf("admin check user=%s org=%s: %w", userInfo.UserID, userInfo.OrganizationID, err))
 		return nil
 	}
 
 	membership := findMembership(resp.GetUser(), userInfo.OrganizationID)
 	if membership == nil || !isAdminMembership(membership) {
-		log.Printf("User %s is not an admin of %s", userInfo.UserID, userInfo.OrganizationID)
+		log.Printf("Admin required: user=%s is not an admin of org=%s (%s %s)", userInfo.UserID, userInfo.OrganizationID, c.Request.Method, c.FullPath())
 		c.JSON(http.StatusForbidden, gin.H{"error": "Admin role required"})
 		return nil
 	}

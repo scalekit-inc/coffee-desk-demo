@@ -385,10 +385,14 @@ This app is a reference: if you copy its handlers, keep these parts.
   member deletes their membership in that organization only, and new members
   can only get a role from an allow-list.
 - **Webhooks need `SCALEKIT_WEBHOOK_SECRET`.** Each event's signature and
-  timestamp are verified and each event ID is processed once. Without the
+  timestamp are verified, bodies over 1 MiB are refused, and each event ID is
+  processed once within 10 minutes. Without the
   secret, every webhook is refused.
-- **Logout revokes the session** in Scalekit (`sid` claim), so copied tokens
-  stop working, then clears the cookies.
+- **Logout revokes the session** in Scalekit (`sid` claim) and clears the
+  cookies. The refresh token stops working at once, but the app checks access
+  tokens locally, so a copied access token keeps working until it expires (a
+  few minutes). To cut that off, shorten the access-token lifetime in Scalekit
+  or check the session on each request.
 - **Cookies** are `HttpOnly`, `SameSite=Lax` and `Secure` (except on
   `http://localhost`). API responses are sent with `Cache-Control: no-store`.
 

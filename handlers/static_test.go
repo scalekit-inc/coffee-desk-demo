@@ -48,6 +48,8 @@ func TestStaticAndNotFound(t *testing.T) {
 		{"/api/does-not-exist", "application/json", 404, true},
 		{"/dashboard", html, 200, false},              // SPA page route
 		{"/dashboard", "application/json", 404, true}, // not a page request
+		{"/", "", 200, false},                         // the app root, whatever Accept says
+		{"/", "*/*", 200, false},
 	}
 	for _, tt := range tests {
 		w := get(r, tt.path, tt.accept)

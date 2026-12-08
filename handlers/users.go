@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"coffee-desk-demo/database"
@@ -153,7 +154,18 @@ func GetWorkspaceMembersHandler(c *gin.Context) {
 
 // allowedMemberRoles are the roles an admin can give a new member. Keep this in
 // sync with the roles defined in your Scalekit environment.
-var allowedMemberRoles = map[string]bool{"admin": true, "member": true}
+var allowedMemberRoles = []string{"admin", "member"}
+
+// allowedMemberRole returns the entry of allowedMemberRoles that matches role,
+// ignoring case like isAdminMembership does, or "" if there is none.
+func allowedMemberRole(role string) string {
+	for _, allowed := range allowedMemberRoles {
+		if strings.EqualFold(role, allowed) {
+			return allowed
+		}
+	}
+	return ""
+}
 
 // CreateWorkspaceMemberHandler creates a new user and adds them to the workspace.
 // Only admins of the organization can add members.
@@ -178,7 +190,9 @@ func CreateWorkspaceMemberHandler(c *gin.Context) {
 		return
 	}
 
-	if !allowedMemberRoles[requestBody.Role] {
+	role := allowedMemberRole(requestBody.Role)
+	if role == "" {
+		log.Printf("Create member: rejected role=%q org=%s actor=%s", requestBody.Role, userInfo.OrganizationID, userInfo.UserID)
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid role"})
 		return
 	}
@@ -197,7 +211,7 @@ func CreateWorkspaceMemberHandler(c *gin.Context) {
 		Membership: &usersv1.CreateMembership{
 			Roles: []*commons.Role{
 				{
-					Name: requestBody.Role,
+					Name: role,
 				},
 			},
 		},
@@ -240,7 +254,7 @@ func CreateWorkspaceMemberHandler(c *gin.Context) {
 		updateUserRequest := &usersv1.UpdateUser{
 			ExternalId: &localUserIDStr,
 		}
-		
+
 		if _, err := scalekitClient.User().UpdateUser(context.Background(), response.User.Id, updateUserRequest); err != nil {
 			log.Printf("Error updating external_id in ScaleKit: %v", err)
 			// Continue even if ScaleKit update fails
@@ -276,6 +290,7 @@ func DeleteWorkspaceMemberHandler(c *gin.Context) {
 		return
 	}
 	if !isMember {
+		log.Printf("Delete member: user=%s is not a member of org=%s, actor=%s", memberID, userInfo.OrganizationID, userInfo.UserID)
 		c.JSON(http.StatusNotFound, gin.H{"error": "Member not found"})
 		return
 	}
@@ -294,6 +309,8 @@ func DeleteWorkspaceMemberHandler(c *gin.Context) {
 		if err := database.DB.Where("external_id = ?", memberID).Delete(&database.User{}).Error; err != nil {
 			log.Printf("Error deleting user from local database: %v", err)
 		}
+	} else if err != nil {
+		log.Printf("Delete member: cannot confirm user=%s was deleted, local row kept: %v", memberID, err)
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "Member removed successfully"})
@@ -312,6 +329,7 @@ func ResendInviteHandler(c *gin.Context) {
 		UserID string `json:"user_id" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
+		log.Printf("Resend invite: invalid body org=%s actor=%s: %v", userInfo.OrganizationID, userInfo.UserID, err)
 		c.JSON(http.StatusBadRequest, gin.H{"error": "user_id is required"})
 		return
 	}

@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"coffee-desk-demo/database"
+	"log"
 	"net/http"
 	"strconv"
 
@@ -69,6 +70,7 @@ func GetTasksHandler(c *gin.Context) {
 	if projectID := c.Query("project_id"); projectID != "" {
 		projectUUID, err := uuid.Parse(projectID)
 		if err != nil {
+			log.Printf("List tasks: rejected filter project_id=%q", projectID)
 			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid project_id"})
 			return
 		}
@@ -76,6 +78,7 @@ func GetTasksHandler(c *gin.Context) {
 	}
 	if status := c.Query("status"); status != "" {
 		if !validStatuses[database.Status(status)] {
+			log.Printf("List tasks: rejected filter status=%q", status)
 			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid status"})
 			return
 		}
@@ -84,6 +87,7 @@ func GetTasksHandler(c *gin.Context) {
 	if assigneeID := c.Query("assignee_id"); assigneeID != "" {
 		assigneeUUID, err := uuid.Parse(assigneeID)
 		if err != nil {
+			log.Printf("List tasks: rejected filter assignee_id=%q", assigneeID)
 			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid assignee_id"})
 			return
 		}
@@ -284,7 +288,9 @@ func UpdateTaskHandler(c *gin.Context) {
 	if req.AssigneeID != nil {
 		if *req.AssigneeID == "" {
 			updates["assignee_id"] = nil
-		} else {
+		} else if task.AssigneeID == nil || *req.AssigneeID != task.AssigneeID.String() {
+			// Only a new assignee needs the org check: the edit form sends the
+			// current one back on every save, even after they left the org.
 			id, err := resolveOrgUser(c.Request.Context(), userInfo.OrganizationID, *req.AssigneeID)
 			if err != nil {
 				writeLookupError(c, "Assignee", err)

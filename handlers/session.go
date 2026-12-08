@@ -2,9 +2,11 @@ package handlers
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/scalekit-inc/scalekit-sdk-go/v2"
@@ -20,35 +22,14 @@ func SessionHandler(c *gin.Context) {
 		return
 	}
 
-	// Verify the access token (signature and expiry) and read its claims
+	// Verify the access token, refreshing it if it has expired
 	claims, err := verifiedClaims(c)
 	if err != nil {
-		log.Printf("Access token is invalid (%v), attempting to refresh", err)
-
-		refreshToken, cookieErr := c.Cookie(refreshTokenCookie)
-		if cookieErr != nil {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "Not authenticated"})
-			return
-		}
-
-		refreshResponse, err := scalekitClient.RefreshAccessToken(c.Request.Context(), refreshToken)
-		if err != nil {
-			log.Printf("Error refreshing token: %v", err)
-			// If refresh fails, call LogoutHandler
-			LogoutHandler(c)
-			return
-		}
-
-		claims, err = verifyAccessToken(c.Request.Context(), refreshResponse.AccessToken)
-		if err != nil {
-			log.Printf("Refreshed access token is invalid: %v", err)
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "Not authenticated"})
-			return
-		}
-
-		// Update cookies with new tokens
-		setAuthCookie(c, accessTokenCookie, refreshResponse.AccessToken, 86400)
-		setAuthCookie(c, refreshTokenCookie, refreshResponse.RefreshToken, 2592000)
+		// The session cannot be renewed: clear the cookies so the app shows the login page.
+		log.Printf("Session check failed: %v", err)
+		clearAuthCookies(c)
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Not authenticated"})
+		return
 	}
 
 	userId, ok := claims["sub"].(string)
@@ -169,7 +150,9 @@ func LogoutHandler(c *gin.Context) {
 	}
 
 	// Revoke first: clearing cookies alone leaves copied tokens working.
-	revokeCurrentSession(c, scalekitClient)
+	if err := revokeCurrentSession(c, scalekitClient); err != nil {
+		log.Printf("ERROR: logout could not revoke the Scalekit session: %v", err)
+	}
 
 	idToken, _ := c.Cookie(idTokenCookie)
 	clearAuthCookies(c)
@@ -197,44 +180,36 @@ func LogoutHandler(c *gin.Context) {
 }
 
 // revokeCurrentSession revokes the Scalekit session behind the request's
-// tokens, so its access and refresh tokens stop working everywhere.
-func revokeCurrentSession(c *gin.Context, client scalekit.Scalekit) {
-	ctx := c.Request.Context()
-
+// tokens, so its refresh token stops working everywhere. (A copied access token
+// still works until it expires: it is verified locally, without Scalekit.)
+func revokeCurrentSession(c *gin.Context, client scalekit.Scalekit) error {
+	// verifiedClaims refreshes an expired access token, so the session can
+	// still be found after the access token's short lifetime.
 	claims, err := verifiedClaims(c)
 	if err != nil {
-		// Access tokens are short-lived. If it has expired, use the refresh
-		// token to get a current one, so we can still find the session.
-		refreshToken, cookieErr := c.Cookie(refreshTokenCookie)
-		if cookieErr != nil {
-			log.Printf("Logout: no valid token, nothing to revoke (%v)", err)
-			return
-		}
-		tokens, err := client.RefreshAccessToken(ctx, refreshToken)
-		if err != nil {
-			log.Printf("Logout: refresh token is no longer valid, nothing to revoke (%v)", err)
-			return
-		}
-		if claims, err = verifyAccessToken(ctx, tokens.AccessToken); err != nil {
-			log.Printf("Logout: refreshed access token is invalid: %v", err)
-			return
-		}
+		log.Printf("Logout: no valid session, nothing to revoke (%v)", err)
+		return nil
 	}
 
+	// Keep revoking even if the browser goes away mid-request.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 10*time.Second)
+	defer cancel()
+
+	userID, _ := getStringClaim(claims, "sub")
 	// Scalekit access tokens carry the session id in the "sid" claim.
 	if sessionID, err := getStringClaim(claims, "sid"); err == nil {
 		if _, err := client.Session().RevokeSession(ctx, sessionID); err != nil {
-			log.Printf("Logout: failed to revoke session %s: %v", sessionID, err)
+			return fmt.Errorf("revoke session %s of user %s: %w", sessionID, userID, err)
 		}
-		return
+		return nil
 	}
 
-	userID, err := getStringClaim(claims, "sub")
-	if err != nil {
-		return
+	if userID == "" {
+		return fmt.Errorf("access token has neither sid nor sub")
 	}
 	log.Printf("Logout: access token has no sid claim, revoking all sessions of user %s", userID)
 	if _, err := client.Session().RevokeAllUserSessions(ctx, userID); err != nil {
-		log.Printf("Logout: failed to revoke sessions of user %s: %v", userID, err)
+		return fmt.Errorf("revoke all sessions of user %s: %w", userID, err)
 	}
+	return nil
 }

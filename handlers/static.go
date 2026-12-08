@@ -42,8 +42,9 @@ func NoStoreAPI(c *gin.Context) {
 // /api, /assets and /uploads paths, gets a real 404.
 func NoRouteHandler(c *gin.Context) {
 	path := c.Request.URL.Path
-	isPage := c.Request.Method == http.MethodGet &&
-		strings.Contains(c.GetHeader("Accept"), "text/html") &&
+	isGet := c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead
+	// "/" is always the app, whatever Accept says (health checks, curl, crawlers).
+	isPage := isGet && (path == "/" || strings.Contains(c.GetHeader("Accept"), "text/html")) &&
 		!strings.HasPrefix(path, "/api/") &&
 		!strings.HasPrefix(path, "/assets/") &&
 		!strings.HasPrefix(path, "/uploads/")

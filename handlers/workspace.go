@@ -17,10 +17,9 @@ import (
 
 // UpdateWorkspaceHandler handles updating workspace/organization details
 func UpdateWorkspaceHandler(c *gin.Context) {
-	// Authenticate user and get organization ID
-	userInfo, err := extractOrganizationID(c)
-	if err != nil {
-		handleAuthError(c, err)
+	// Admins only: renames the organization.
+	userInfo := requireOrgAdmin(c)
+	if userInfo == nil {
 		return
 	}
 
@@ -199,10 +198,9 @@ func CreateWorkspaceHandler(c *gin.Context) {
 
 // CreateDomainsHandler handles creating allowed email domains for the workspace
 func CreateDomainsHandler(c *gin.Context) {
-	// Authenticate user and get organization ID
-	userInfo, err := extractOrganizationID(c)
-	if err != nil {
-		handleAuthError(c, err)
+	// Admins only: anyone with an allowed email domain can join the organization.
+	userInfo := requireOrgAdmin(c)
+	if userInfo == nil {
 		return
 	}
 
@@ -318,10 +316,9 @@ func GetDomainsHandler(c *gin.Context) {
 
 // DeleteDomainHandler handles deleting a domain from the workspace
 func DeleteDomainHandler(c *gin.Context) {
-	// Authenticate user and get organization ID
-	userInfo, err := extractOrganizationID(c)
-	if err != nil {
-		handleAuthError(c, err)
+	// Admins only: changes who can join the organization.
+	userInfo := requireOrgAdmin(c)
+	if userInfo == nil {
 		return
 	}
 

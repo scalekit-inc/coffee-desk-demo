@@ -83,3 +83,12 @@ func TestWebhookReplayIsNotProcessedTwice(t *testing.T) {
 		t.Fatalf("replay was processed: %d %s", replay.Code, replay.Body)
 	}
 }
+
+func TestWebhookOversizedBodyIsRefused(t *testing.T) {
+	t.Setenv("SCALEKIT_WEBHOOK_SECRET", testWebhookSecret)
+	body := `{"id":"evt_big","type":"test.noop","data":{"pad":"` + strings.Repeat("x", maxWebhookBodyBytes) + `"}}`
+	w := postWebhook(t, testWebhookSecret, "msg_big", time.Now(), body)
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413", w.Code)
+	}
+}

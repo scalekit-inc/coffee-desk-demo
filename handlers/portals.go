@@ -12,10 +12,9 @@ import (
 
 // GetPortalLinkHandler generates a portal link for the organization
 func GetPortalLinkHandler(c *gin.Context) {
-	// Authenticate user and get organization ID
-	userInfo, err := extractOrganizationID(c)
-	if err != nil {
-		handleAuthError(c, err)
+	// Admins only: the admin portal configures SSO and directory sync.
+	userInfo := requireOrgAdmin(c)
+	if userInfo == nil {
 		return
 	}
 

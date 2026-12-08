@@ -257,7 +257,9 @@ func UpdateProjectHandler(c *gin.Context) {
 	if req.OwnerID != nil {
 		if *req.OwnerID == "" {
 			updates["owner_id"] = nil
-		} else {
+		} else if project.OwnerID == nil || *req.OwnerID != project.OwnerID.String() {
+			// Only a new owner needs the org check: the edit form sends the
+			// current one back on every save, even after they left the org.
 			id, err := resolveOrgUser(c.Request.Context(), userInfo.OrganizationID, *req.OwnerID)
 			if err != nil {
 				writeLookupError(c, "Owner", err)

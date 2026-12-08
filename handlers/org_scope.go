@@ -7,12 +7,16 @@ package handlers
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log"
 	"net/http"
+	"strings"
 
 	"coffee-desk-demo/database"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/scalekit-inc/scalekit-sdk-go/v2"
 	"gorm.io/gorm"
 )
 
@@ -30,9 +34,10 @@ func resolveOrgProject(orgID, ref string) (uuid.UUID, error) {
 	var project database.Project
 	if err := query.First(&project).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
+			log.Printf("resolveOrgProject: ref=%q not found in org=%s", ref, orgID)
 			return uuid.Nil, errNotFound
 		}
-		return uuid.Nil, err
+		return uuid.Nil, fmt.Errorf("resolve project %q in org %s: %w", ref, orgID, err)
 	}
 	return project.ID, nil
 }
@@ -52,23 +57,52 @@ func resolveOrgUser(ctx context.Context, orgID, ref string) (uuid.UUID, error) {
 	var user database.User
 	if err := query.First(&user).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
+			log.Printf("resolveOrgUser: ref=%q has no local user", ref)
 			return uuid.Nil, errNotFound
 		}
-		return uuid.Nil, err
+		return uuid.Nil, fmt.Errorf("resolve user %q in org %s: %w", ref, orgID, err)
 	}
 
 	client, err := GetScaleKitClient()
 	if err != nil {
 		return uuid.Nil, err
 	}
-	isMember, err := isOrgMember(ctx, client, orgID, user.ExternalID)
+	var isMember bool
+	if strings.HasPrefix(user.ExternalID, "usr_") {
+		isMember, err = isOrgMember(ctx, client, orgID, user.ExternalID)
+	} else {
+		// Rows written by the directory-sync webhook (handleUserCreated) hold the
+		// directory user id, not a Scalekit user id: match on email instead.
+		isMember, err = isOrgMemberByEmail(ctx, client, orgID, user.Email)
+	}
 	if err != nil {
-		return uuid.Nil, err
+		return uuid.Nil, fmt.Errorf("resolve user %q in org %s: %w", ref, orgID, err)
 	}
 	if !isMember {
+		log.Printf("resolveOrgUser: ref=%q (user %s) is not a member of org=%s", ref, user.ExternalID, orgID)
 		return uuid.Nil, errNotFound
 	}
 	return user.ID, nil
+}
+
+// isOrgMemberByEmail reports whether orgID has a member with this email.
+func isOrgMemberByEmail(ctx context.Context, client scalekit.Scalekit, orgID, email string) (bool, error) {
+	options := &scalekit.ListUsersOptions{PageSize: 100}
+	for {
+		page, err := client.User().ListOrganizationUsers(ctx, orgID, options)
+		if err != nil {
+			return false, err
+		}
+		for _, user := range page.GetUsers() {
+			if strings.EqualFold(user.GetEmail(), email) {
+				return true, nil
+			}
+		}
+		if page.GetNextPageToken() == "" {
+			return false, nil
+		}
+		options.PageToken = page.GetNextPageToken()
+	}
 }
 
 // writeLookupError answers a request whose project or user reference failed

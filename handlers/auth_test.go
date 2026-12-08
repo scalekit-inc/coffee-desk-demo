@@ -3,9 +3,14 @@ package handlers
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"connectrpc.com/connect"
+	"github.com/gin-gonic/gin"
+	"github.com/scalekit-inc/scalekit-sdk-go/v2"
 )
 
 func TestVerifyAccessTokenRejectsBadTokens(t *testing.T) {
@@ -184,7 +189,8 @@ func TestLogoutRevokesSession(t *testing.T) {
 func TestLogoutWithoutSidRevokesAllUserSessions(t *testing.T) {
 	fake := useFakeScalekit(t)
 	token := signToken(t, signingKey, map[string]interface{}{
-		"sub": "usr_member", "oid": orgA, "exp": time.Now().Add(time.Hour).Unix(),
+		"sub": "usr_member", "oid": orgA, "aud": []string{testClientID},
+		"exp": time.Now().Add(time.Hour).Unix(),
 	})
 	req, _ := http.NewRequest("GET", "/api/logout", nil)
 	req.AddCookie(&http.Cookie{Name: accessTokenCookie, Value: token})
@@ -223,5 +229,99 @@ func TestAuthCookieFlags(t *testing.T) {
 				t.Errorf("%s: cookie %s Secure=%v HttpOnly=%v SameSite=%v", uiURL, c.Name, c.Secure, c.HttpOnly, c.SameSite)
 			}
 		}
+	}
+}
+
+func TestVerifyAccessTokenRejectsOtherClient(t *testing.T) {
+	useFakeScalekit(t)
+	// Correctly signed by the environment, but issued to another client.
+	token := signToken(t, signingKey, map[string]interface{}{
+		"sub": "usr_admin", "oid": orgA, "aud": []string{"skc_other_app"},
+		"exp": time.Now().Add(time.Hour).Unix(),
+	})
+	if _, err := verifyAccessToken(context.Background(), token); err == nil {
+		t.Fatal("token for another client was accepted")
+	}
+}
+
+func TestExpiredAccessTokenIsRefreshed(t *testing.T) {
+	fake := useFakeScalekit(t)
+	expired := signToken(t, signingKey, map[string]interface{}{
+		"sub": "usr_member", "oid": orgA, "aud": []string{testClientID},
+		"exp": time.Now().Add(-time.Minute).Unix(),
+	})
+	fresh := accessToken(t, "usr_member", orgA)
+	fake.refresh = func(refreshToken string) (*scalekit.TokenResponse, error) {
+		if refreshToken != "good-refresh" {
+			return nil, connect.NewError(connect.CodeUnauthenticated, nil)
+		}
+		return &scalekit.TokenResponse{AccessToken: fresh, RefreshToken: "next-refresh"}, nil
+	}
+
+	r := gin.New()
+	r.GET("/me", func(c *gin.Context) {
+		userID, err := verifiedUserID(c)
+		if err != nil {
+			c.Status(http.StatusUnauthorized)
+			return
+		}
+		c.String(http.StatusOK, userID)
+	})
+	call := func(refreshToken string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "/me", nil)
+		req.AddCookie(&http.Cookie{Name: accessTokenCookie, Value: expired})
+		req.AddCookie(&http.Cookie{Name: refreshTokenCookie, Value: refreshToken})
+		return serve(r, req)
+	}
+
+	w := call("good-refresh")
+	if w.Code != http.StatusOK || w.Body.String() != "usr_member" {
+		t.Fatalf("status = %d body %q, want 200 usr_member", w.Code, w.Body.String())
+	}
+	cookies := map[string]string{}
+	for _, c := range w.Result().Cookies() {
+		cookies[c.Name] = c.Value
+	}
+	if cookies[accessTokenCookie] != fresh || cookies[refreshTokenCookie] != "next-refresh" {
+		t.Fatalf("new tokens not stored in cookies: %v", cookies)
+	}
+
+	if w := call("revoked-refresh"); w.Code != http.StatusUnauthorized {
+		t.Fatalf("with a rejected refresh token: status = %d, want 401", w.Code)
+	}
+}
+
+func TestAdminOnlyEndpoints(t *testing.T) {
+	useFakeScalekit(t)
+	memberToken := accessToken(t, "usr_member", orgA)
+	tests := []struct {
+		name                string
+		handler             gin.HandlerFunc
+		method, path, route string
+		body                string
+	}{
+		{"admin portal link", GetPortalLinkHandler, "GET", "/api/portal-link", "/api/portal-link", ""},
+		{"rename workspace", UpdateWorkspaceHandler, "PUT", "/api/workspace", "/api/workspace", `{"name":"x"}`},
+		{"add allowed domain", CreateDomainsHandler, "POST", "/api/workspace/domains", "/api/workspace/domains", `{"domains":["evil.example"]}`},
+		{"delete allowed domain", DeleteDomainHandler, "DELETE", "/api/workspace/domains/dom_1", "/api/workspace/domains/:id", ""},
+		{"onboarding", OnboardingHandler, "POST", "/api/onboarding", "/api/onboarding", `{"name":"x"}`},
+	}
+	for _, tt := range tests {
+		if w := request(tt.handler, tt.method, tt.path, tt.route, memberToken, tt.body); w.Code != http.StatusForbidden {
+			t.Errorf("%s as member: status = %d, want 403", tt.name, w.Code)
+		}
+	}
+}
+
+func TestCreateMemberRoleIgnoresCase(t *testing.T) {
+	fake := useFakeScalekit(t)
+	useTestDB(t)
+	w := request(CreateWorkspaceMemberHandler, "POST", "/m", "/m", accessToken(t, "usr_admin", orgA),
+		`{"email":"new@example.com","role":"Member"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("role \"Member\": status = %d, want 200: %s", w.Code, w.Body)
+	}
+	if got := fake.createdUsers[0].Membership.Roles[0].Name; got != "member" {
+		t.Fatalf("role sent to Scalekit = %q, want \"member\"", got)
 	}
 }

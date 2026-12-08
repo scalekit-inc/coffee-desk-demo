@@ -14,11 +14,12 @@ import (
 
 // OnboardingHandler handles the onboarding process for organizations
 func OnboardingHandler(c *gin.Context) {
-	// Take the user and organization from the verified access token. The ID
-	// token cookie is not verified here, so its claims must not be trusted.
-	userInfo, err := extractOrganizationID(c)
-	if err != nil {
-		handleAuthError(c, err)
+	// Take the user and organization from the verified access token (the ID
+	// token cookie is not verified, so its claims must not be trusted). Admins
+	// only: onboarding renames the organization. Whoever signs up and creates
+	// the organization is its admin.
+	userInfo := requireOrgAdmin(c)
+	if userInfo == nil {
 		return
 	}
 	organizationID, userID := userInfo.OrganizationID, userInfo.UserID
