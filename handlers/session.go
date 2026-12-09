@@ -30,10 +30,10 @@ func SessionHandler(c *gin.Context) {
 		return
 	}
 
-	// Get the global ScaleKit client
+	// Get the global Scalekit client
 	scalekitClient, err := GetScaleKitClient()
 	if err != nil {
-		log.Printf("Failed to get ScaleKit client: %v", err)
+		log.Printf("Failed to get Scalekit client: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
 		return
 	}
@@ -212,7 +212,7 @@ func SessionHandler(c *gin.Context) {
 	})
 }
 
-// LogoutHandler clears the session cookies and redirects to ScaleKit logout URL
+// LogoutHandler clears the session cookies and redirects to Scalekit logout URL
 func LogoutHandler(c *gin.Context) {
 	// Get the ID token from cookies
 	idToken, err := c.Cookie("id_token")
@@ -225,10 +225,10 @@ func LogoutHandler(c *gin.Context) {
 	// Get UI URL for post-logout redirect
 	uiURL := getUIBaseURL(c)
 
-	// Get the global ScaleKit client
+	// Get the global Scalekit client
 	scalekitClient, err := GetScaleKitClient()
 	if err != nil {
-		log.Printf("Failed to get ScaleKit client: %v", err)
+		log.Printf("Failed to get Scalekit client: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
 		return
 	}
@@ -250,6 +250,6 @@ func LogoutHandler(c *gin.Context) {
 	c.SetCookie("auth_refresh_token", "", -1, "/", "", false, true)
 	c.SetCookie("id_token", "", -1, "/", "", false, false)
 
-	// Redirect to ScaleKit logout URL
+	// Redirect to Scalekit logout URL
 	c.Redirect(http.StatusFound, logoutURL.String())
 }

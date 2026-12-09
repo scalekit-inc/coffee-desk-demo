@@ -38,7 +38,7 @@ type ConnectionDetails struct {
 	ConnectedAt time.Time `json:"connected_at,omitempty"`
 }
 
-// Agent Actions API response types (from Scalar docs)
+// Scalekit API response types (from Scalar docs)
 type AgentConnection struct {
 	ID               string                 `json:"id"`
 	OrganizationID   string                 `json:"organization_id"`
@@ -64,7 +64,7 @@ type CreateAuthorizationURLResponse struct {
 func NewConnectionsHandler() (*ConnectionsHandler, error) {
 	config, err := getScaleKitConfig()
 	if err != nil {
-		return nil, fmt.Errorf("failed to get ScaleKit config: %w", err)
+		return nil, fmt.Errorf("failed to get Scalekit config: %w", err)
 	}
 
 	return &ConnectionsHandler{
@@ -113,7 +113,7 @@ func (h *ConnectionsHandler) getAccessToken(ctx context.Context) (string, error)
 	return tokenResp.AccessToken, nil
 }
 
-// makeAPIRequest makes an authenticated request to Scalekit Agent Actions API
+// makeAPIRequest makes an authenticated request to the Scalekit API
 func (h *ConnectionsHandler) makeAPIRequest(ctx context.Context, method, path string, body interface{}) ([]byte, error) {
 	token, err := h.getAccessToken(ctx)
 	if err != nil {
@@ -324,7 +324,7 @@ func (h *ConnectionsHandler) ConfigureSlack(c *gin.Context) {
 	}
 
 	if req.Enabled {
-		//Generate OAuth URL for Agent Actions
+		// Generate the OAuth URL for a Scalekit connection
 		scheme := "http"
 		if c.Request.TLS != nil || c.GetHeader("X-Forwarded-Proto") == "https" {
 			scheme = "https"
@@ -337,7 +337,7 @@ func (h *ConnectionsHandler) ConfigureSlack(c *gin.Context) {
 
 		redirectURI := fmt.Sprintf("%s/api/connections/slack/callback", baseURL)
 
-		// This is for Scalekit's Agent Actions OAuth
+		// This is for Scalekit connection OAuth
 		// The SDK should handle this, but if not available, build URL manually
 		authURL := fmt.Sprintf(
 			"%s/oauth/authorize?provider=slack&client_id=%s&redirect_uri=%s&organization_id=%s&response_type=code&state=%s",

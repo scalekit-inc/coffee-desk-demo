@@ -17,9 +17,9 @@ import (
 func main() {
 	config.LoadEnv()
 
-	// Initialize the global ScaleKit client
+	// Initialize the global Scalekit client
 	if err := handlers.InitializeScaleKitClient(); err != nil {
-		panic(fmt.Sprintf("Failed to initialize ScaleKit client: %v", err))
+		panic(fmt.Sprintf("Failed to initialize Scalekit client: %v", err))
 	}
 
 	// Initialize connections handler

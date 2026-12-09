@@ -31,10 +31,10 @@ func CallbackHandler(c *gin.Context) {
 
 	log.Printf("Using redirect URL: %s", redirectURL)
 
-	// Exchange code for tokens using ScaleKit SDK
+	// Exchange code for tokens using Scalekit SDK
 	scalekitClient, err := GetScaleKitClient()
 	if err != nil {
-		log.Printf("Error getting ScaleKit client: %v", err)
+		log.Printf("Error getting Scalekit client: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
 		return
 	}
@@ -94,7 +94,7 @@ func CallbackHandler(c *gin.Context) {
 		redirectPath = "/dashboard"
 
 		// If xoid is present but xuid is not present, create user in local database
-		// and update external_id in ScaleKit
+		// and update external_id in Scalekit
 		if !hasXuid {
 			// Extract user ID (sub) from token claims
 			userID, ok := claims["sub"].(string)
@@ -106,10 +106,10 @@ func CallbackHandler(c *gin.Context) {
 				userCreated := false
 				if err != nil {
 					// User doesn't exist, create it
-					// Get user email from userInfo first, or fetch from ScaleKit if not available
+					// Get user email from userInfo first, or fetch from Scalekit if not available
 					email := userInfo.Email
 					if email == "" {
-						// Fetch email from ScaleKit API
+						// Fetch email from Scalekit API
 						scalekitClient, err := GetScaleKitClient()
 						if err == nil {
 							userResponse, err := scalekitClient.User().GetUser(context.Background(), userID)
@@ -121,8 +121,8 @@ func CallbackHandler(c *gin.Context) {
 
 					// If we still don't have an email, log an error and skip user creation
 					if email == "" {
-						log.Printf("Unable to get email for user %s from userInfo or ScaleKit API", userID)
-						// Skip user creation and ScaleKit update
+						log.Printf("Unable to get email for user %s from userInfo or Scalekit API", userID)
+						// Skip user creation and Scalekit update
 					} else {
 						localUser = database.User{
 							ExternalID: userID,
@@ -131,7 +131,7 @@ func CallbackHandler(c *gin.Context) {
 
 						if err := database.DB.Create(&localUser).Error; err != nil {
 							log.Printf("Error creating user in local database: %v", err)
-							// Continue even if local DB creation fails, but skip ScaleKit update
+							// Continue even if local DB creation fails, but skip Scalekit update
 						} else {
 							userCreated = true
 						}
@@ -140,7 +140,7 @@ func CallbackHandler(c *gin.Context) {
 					userCreated = true
 				}
 
-				// Update ScaleKit to set external_id to local database ID
+				// Update Scalekit to set external_id to local database ID
 				// This should be done whether the user was just created or already existed
 				if userCreated {
 					scalekitClient, err := GetScaleKitClient()
@@ -151,10 +151,10 @@ func CallbackHandler(c *gin.Context) {
 						}
 
 						if _, err := scalekitClient.User().UpdateUser(context.Background(), userID, updateUserRequest); err != nil {
-							log.Printf("Error updating external_id in ScaleKit: %v", err)
-							// Continue even if ScaleKit update fails
+							log.Printf("Error updating external_id in Scalekit: %v", err)
+							// Continue even if Scalekit update fails
 						} else {
-							log.Printf("Successfully updated external_id in ScaleKit for user %s", userID)
+							log.Printf("Successfully updated external_id in Scalekit for user %s", userID)
 						}
 					}
 				}
