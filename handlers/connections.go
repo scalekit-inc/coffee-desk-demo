@@ -64,7 +64,7 @@ type CreateAuthorizationURLResponse struct {
 func NewConnectionsHandler() (*ConnectionsHandler, error) {
 	config, err := getScaleKitConfig()
 	if err != nil {
-		return nil, fmt.Errorf("failed to get ScaleKit config: %w", err)
+		return nil, fmt.Errorf("failed to get Scalekit config: %w", err)
 	}
 
 	return &ConnectionsHandler{

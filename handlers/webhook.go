@@ -326,14 +326,14 @@ func handleUserCreated(event ScalekitWebhookEvent) {
 		return
 	}
 
-	// Get ScaleKit client
+	// Get Scalekit client
 	scalekitClient, err := GetScaleKitClient()
 	if err != nil {
-		log.Printf("❌ Error getting ScaleKit client: %v", err)
+		log.Printf("❌ Error getting Scalekit client: %v", err)
 		return
 	}
 
-	// Create user in ScaleKit
+	// Create user in Scalekit
 	createReq := &usersv1.CreateUser{
 		Email:      directoryUser.Email,
 		ExternalId: &directoryUser.ID,
@@ -346,7 +346,7 @@ func handleUserCreated(event ScalekitWebhookEvent) {
 		true, // send invitation email
 	)
 	if err != nil {
-		log.Printf("❌ Error creating user in ScaleKit: %v", err)
+		log.Printf("❌ Error creating user in Scalekit: %v", err)
 		// continue, we can still sync locally
 	}
 
@@ -382,11 +382,11 @@ func handleUserUpdated(event ScalekitWebhookEvent) {
 
 	scalekitClient, err := GetScaleKitClient()
 	if err != nil {
-		log.Printf("❌ Error getting ScaleKit client: %v", err)
+		log.Printf("❌ Error getting Scalekit client: %v", err)
 		return
 	}
 
-	// Update user in ScaleKit
+	// Update user in Scalekit
 	updateReq := &usersv1.UpdateUser{
 		UserProfile: &usersv1.UpdateUserProfile{
 			FirstName: &directoryUser.GivenName,
@@ -401,7 +401,7 @@ func handleUserUpdated(event ScalekitWebhookEvent) {
 		updateReq,
 	)
 	if err != nil {
-		log.Printf("❌ Error updating user in ScaleKit: %v", err)
+		log.Printf("❌ Error updating user in Scalekit: %v", err)
 	}
 
 	// Update local DB
@@ -435,12 +435,12 @@ func handleUserDeleted(event ScalekitWebhookEvent) {
 
 	scalekitClient, err := GetScaleKitClient()
 	if err != nil {
-		log.Printf("❌ Error getting ScaleKit client: %v", err)
+		log.Printf("❌ Error getting Scalekit client: %v", err)
 		return
 	}
 
 	if err := scalekitClient.User().DeleteUser(context.Background(), userData.ID); err != nil {
-		log.Printf("❌ Error deleting user in ScaleKit: %v", err)
+		log.Printf("❌ Error deleting user in Scalekit: %v", err)
 	}
 
 	// Remove from local DB

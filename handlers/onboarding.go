@@ -86,10 +86,10 @@ func OnboardingHandler(c *gin.Context) {
 		return
 	}
 
-	// Get the global ScaleKit client
+	// Get the global Scalekit client
 	scalekitClient, err := GetScaleKitClient()
 	if err != nil {
-		log.Printf("Failed to get ScaleKit client: %v", err)
+		log.Printf("Failed to get Scalekit client: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
 		return
 	}
@@ -154,17 +154,17 @@ func OnboardingHandler(c *gin.Context) {
 		log.Printf("Error creating user in local database: %v", err)
 		// Continue even if local DB creation fails
 	} else {
-		// Update ScaleKit to set external_id to local database ID
+		// Update Scalekit to set external_id to local database ID
 		localUserIDStr := localUser.ID.String()
 		updateUserRequest := &usersv1.UpdateUser{
 			ExternalId: &localUserIDStr,
 		}
 
 		if _, err := scalekitClient.User().UpdateUser(context.Background(), userID, updateUserRequest); err != nil {
-			log.Printf("Error updating external_id in ScaleKit: %v", err)
-			// Continue even if ScaleKit update fails
+			log.Printf("Error updating external_id in Scalekit: %v", err)
+			// Continue even if Scalekit update fails
 		} else {
-			log.Printf("Successfully updated external_id in ScaleKit for user %s", userID)
+			log.Printf("Successfully updated external_id in Scalekit for user %s", userID)
 		}
 	}
 

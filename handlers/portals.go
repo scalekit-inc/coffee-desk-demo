@@ -21,10 +21,10 @@ func GetPortalLinkHandler(c *gin.Context) {
 
 	organizationID := userInfo.OrganizationID
 
-	// Get the global ScaleKit client
+	// Get the global Scalekit client
 	scalekitClient, err := GetScaleKitClient()
 	if err != nil {
-		log.Printf("Failed to get ScaleKit client: %v", err)
+		log.Printf("Failed to get Scalekit client: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
 		return
 	}
