@@ -16,7 +16,7 @@ const (
 	scalekitCallbackPath   = "/api/scalekit/callback"
 )
 
-// getCallbackRedirectURL returns the full URL for the ScaleKit OAuth callback using the request host.
+// getCallbackRedirectURL returns the full URL for the Scalekit OAuth callback using the request host.
 func getCallbackRedirectURL(c *gin.Context) string {
 	host := c.Request.Host
 	protocol := "https"
@@ -26,8 +26,8 @@ func getCallbackRedirectURL(c *gin.Context) string {
 	return protocol + "://" + host + scalekitCallbackPath
 }
 
-// IdpInitiatedLoginHandler handles IDP-initiated SSO: validates the JWT via ScaleKit SDK,
-// then builds authorization URL options from the claims and redirects to ScaleKit using GetAuthorizationUrl.
+// IdpInitiatedLoginHandler handles IDP-initiated SSO: validates the JWT via Scalekit SDK,
+// then builds authorization URL options from the claims and redirects to Scalekit using GetAuthorizationUrl.
 func IdpInitiatedLoginHandler(c *gin.Context) {
 	rawToken := c.Query(idpInitiatedLoginParam)
 	if rawToken == "" {
@@ -93,7 +93,7 @@ func AuthorizeHandler(c *gin.Context) {
 	organizationID := c.Query("organization_id")
 	loginHint := c.Query("login_hint")
 
-	// Get the global ScaleKit client
+	// Get the global Scalekit client
 	scalekitClient, err := GetScaleKitClient()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})

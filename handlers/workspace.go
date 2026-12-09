@@ -40,7 +40,7 @@ func UpdateWorkspaceHandler(c *gin.Context) {
 		return
 	}
 
-	// Get the global ScaleKit client
+	// Get the global Scalekit client
 	scalekitClient, err := GetScaleKitClient()
 	if err != nil {
 		handleInternalError(c, err)
@@ -102,7 +102,7 @@ func CreateWorkspaceHandler(c *gin.Context) {
 		return
 	}
 
-	// Get the global ScaleKit client
+	// Get the global Scalekit client
 	scalekitClient, err := GetScaleKitClient()
 	if err != nil {
 		handleInternalError(c, err)
@@ -221,7 +221,7 @@ func CreateDomainsHandler(c *gin.Context) {
 		return
 	}
 
-	// Get the global ScaleKit client
+	// Get the global Scalekit client
 	scalekitClient, err := GetScaleKitClient()
 	if err != nil {
 		handleInternalError(c, err)
@@ -238,7 +238,7 @@ func CreateDomainsHandler(c *gin.Context) {
 	// Remove @ symbol if present
 	cleanDomain = strings.TrimPrefix(cleanDomain, "@")
 
-	// Create domain using ScaleKit SDK with ALLOWED_EMAIL_DOMAIN type
+	// Create domain using Scalekit SDK with ALLOWED_EMAIL_DOMAIN type
 	response, err := scalekitClient.Domain().CreateDomain(
 		context.Background(),
 		userInfo.OrganizationID,
@@ -274,7 +274,7 @@ func GetDomainsHandler(c *gin.Context) {
 		return
 	}
 
-	// Get the global ScaleKit client
+	// Get the global Scalekit client
 	scalekitClient, err := GetScaleKitClient()
 	if err != nil {
 		handleInternalError(c, err)
@@ -329,7 +329,7 @@ func DeleteDomainHandler(c *gin.Context) {
 		return
 	}
 
-	// Get the global ScaleKit client
+	// Get the global Scalekit client
 	scalekitClient, err := GetScaleKitClient()
 	if err != nil {
 		handleInternalError(c, err)
