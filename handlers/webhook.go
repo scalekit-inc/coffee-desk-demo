@@ -149,7 +149,7 @@ func ScalekitWebhookHandler(c *gin.Context) {
 
 	// Step 6: Respond immediately
 	log.Printf("✅ Step 6: Sending 200 OK")
-	log.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n")
+	log.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
 
 	c.JSON(http.StatusOK, gin.H{
 		"status":   "received",
