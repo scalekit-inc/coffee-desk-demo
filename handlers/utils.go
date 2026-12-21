@@ -1,8 +1,6 @@
 package handlers
 
 import (
-	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -30,26 +28,6 @@ func urlEncode(s string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(s, " ", "+"), "&", "%26")
 }
 
-// decodeJwtPayload decodes the payload (2nd part) of a JWT token and returns the claims map
-func decodeJwtPayload(jwt string) (map[string]interface{}, error) {
-	parts := strings.Split(jwt, ".")
-	if len(parts) != 3 {
-		return nil, fmt.Errorf("invalid JWT format")
-	}
-
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return nil, fmt.Errorf("error decoding token payload: %w", err)
-	}
-
-	var claims map[string]interface{}
-	if err := json.Unmarshal(payload, &claims); err != nil {
-		return nil, fmt.Errorf("error parsing token claims: %w", err)
-	}
-
-	return claims, nil
-}
-
 // getStringClaim extracts a string claim from a claims map
 func getStringClaim(claims map[string]interface{}, key string) (string, error) {
 	value, ok := claims[key].(string)
@@ -64,7 +42,7 @@ func getUIBaseURL(c *gin.Context) string {
 	uiURL := os.Getenv("UI_URL")
 	if uiURL == "" {
 		protocol := "https"
-		if strings.Contains(c.Request.Host, "localhost") {
+		if strings.Contains(c.Request.Host, "localhost") || strings.HasPrefix(c.Request.Host, "127.0.0.1") {
 			protocol = "http"
 		}
 		uiURL = protocol + "://" + c.Request.Host

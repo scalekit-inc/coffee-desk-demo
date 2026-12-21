@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-contrib/cors"
@@ -48,15 +49,21 @@ func main() {
 
 	r := gin.Default()
 
-	// Configure CORS (can be reduced since we're serving from same origin)
-	r.Use(cors.New(cors.Config{
-		AllowOrigins:     []string{"*"}, // Allow all origins in production
-		AllowMethods:     []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		AllowHeaders:     []string{"Origin", "Content-Type", "Accept", "Authorization"},
-		ExposeHeaders:    []string{"Content-Length"},
-		AllowCredentials: true,
-		MaxAge:           12 * time.Hour,
-	}))
+	// The React app is served from this same origin, so CORS is only needed
+	// when UI_URL points elsewhere. Never combine credentials with "*".
+	if uiURL := config.GetEnv("UI_URL", ""); uiURL != "" {
+		r.Use(cors.New(cors.Config{
+			AllowOrigins:     []string{strings.TrimSuffix(uiURL, "/")},
+			AllowMethods:     []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
+			AllowHeaders:     []string{"Origin", "Content-Type", "Accept", "Authorization"},
+			ExposeHeaders:    []string{"Content-Length"},
+			AllowCredentials: true,
+			MaxAge:           12 * time.Hour,
+		}))
+	}
+
+	// API responses carry user data: never cache them
+	r.Use(handlers.NoStoreAPI)
 
 	// Enforce HTTPS
 	r.Use(func(c *gin.Context) {
@@ -74,14 +81,14 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	r.StaticFS("/assets", http.FS(assets))
+	r.StaticFS("/assets", handlers.NoDirListing(http.FS(assets)))
 
 	// Serve uploads (logos, images, etc.)
 	uploads, err := templates.Uploads()
 	if err != nil {
 		panic(err)
 	}
-	r.StaticFS("/uploads", http.FS(uploads))
+	r.StaticFS("/uploads", handlers.NoDirListing(http.FS(uploads)))
 
 	// Serve specific root files
 	rootFiles, err := templates.RootFiles()
@@ -166,15 +173,8 @@ func main() {
 		api.DELETE("/tasks/:id", handlers.DeleteTaskHandler)
 	}
 
-	// Serve React app for all other routes
-	r.NoRoute(func(c *gin.Context) {
-		// You can inject server-side data here if needed
-		data := gin.H{
-			"Title": "Biz Beacon",
-			// Add any server-side data you want to pass to React
-		}
-		c.HTML(200, "main", data)
-	})
+	// Serve the React app for page routes, and a JSON 404 for everything else
+	r.NoRoute(handlers.NoRouteHandler)
 
 	r.Run(":" + port)
 }

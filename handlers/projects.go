@@ -123,25 +123,16 @@ func CreateProjectHandler(c *gin.Context) {
 		return
 	}
 
-	// Parse owner_id if provided (can be UUID or email)
+	// owner_id can be a UUID or an email, and must be a member of the
+	// caller's organization.
 	var ownerID *uuid.UUID
 	if req.OwnerID != "" {
-		// Try to parse as UUID first
-		if parsedID, err := uuid.Parse(req.OwnerID); err == nil {
-			ownerID = &parsedID
-		} else {
-			// If not a UUID, treat as email and look up user
-			var user database.User
-			if err := database.DB.Where("email = ?", req.OwnerID).First(&user).Error; err != nil {
-				if err == gorm.ErrRecordNotFound {
-					c.JSON(http.StatusBadRequest, gin.H{"error": "User not found with email: " + req.OwnerID})
-					return
-				}
-				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to look up user"})
-				return
-			}
-			ownerID = &user.ID
+		id, err := resolveOrgUser(c.Request.Context(), userInfo.OrganizationID, req.OwnerID)
+		if err != nil {
+			writeLookupError(c, "Owner", err)
+			return
 		}
+		ownerID = &id
 	}
 
 	// Create project
@@ -161,9 +152,9 @@ func CreateProjectHandler(c *gin.Context) {
 
 	// Load the owner for Slack notification
 	if ownerID != nil {
-		if err := database.DB.Preload("Owner").Where("id = ?", project.ID).First(&project).Error; err == nil {
+		if err := database.DB.Preload("Owner").Where("id = ? AND organization_id = ?", project.ID, userInfo.OrganizationID).First(&project).Error; err == nil {
 			// Extract user ID from token before goroutine (context may not be valid in goroutine)
-			userID, err := getUserIDFromToken(c)
+			userID, err := verifiedUserID(c)
 			if err == nil {
 				// Try to send Slack notification if Slack is enabled (async)
 				go sendProjectCreationSlackMessage(userID, project)
@@ -265,25 +256,16 @@ func UpdateProjectHandler(c *gin.Context) {
 	}
 	if req.OwnerID != nil {
 		if *req.OwnerID == "" {
-			// Set to nil if empty string
 			updates["owner_id"] = nil
-		} else {
-			// Try to parse as UUID first
-			if parsedID, err := uuid.Parse(*req.OwnerID); err == nil {
-				updates["owner_id"] = parsedID
-			} else {
-				// If not a UUID, treat as email and look up user
-				var user database.User
-				if err := database.DB.Where("email = ?", *req.OwnerID).First(&user).Error; err != nil {
-					if err == gorm.ErrRecordNotFound {
-						c.JSON(http.StatusBadRequest, gin.H{"error": "User not found with email: " + *req.OwnerID})
-						return
-					}
-					c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to look up user"})
-					return
-				}
-				updates["owner_id"] = user.ID
+		} else if project.OwnerID == nil || *req.OwnerID != project.OwnerID.String() {
+			// Only a new owner needs the org check: the edit form sends the
+			// current one back on every save, even after they left the org.
+			id, err := resolveOrgUser(c.Request.Context(), userInfo.OrganizationID, *req.OwnerID)
+			if err != nil {
+				writeLookupError(c, "Owner", err)
+				return
 			}
+			updates["owner_id"] = id
 		}
 	}
 
@@ -294,7 +276,7 @@ func UpdateProjectHandler(c *gin.Context) {
 	}
 
 	// Fetch updated project
-	if err := database.DB.Where("id = ?", projectID).First(&project).Error; err != nil {
+	if err := database.DB.Where("id = ? AND organization_id = ?", projectID, userInfo.OrganizationID).First(&project).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch updated project"})
 		return
 	}
@@ -341,26 +323,6 @@ func DeleteProjectHandler(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "Project deleted successfully"})
-}
-
-// getUserIDFromToken extracts user ID from the JWT token
-func getUserIDFromToken(c *gin.Context) (string, error) {
-	accessToken, err := c.Cookie("auth_access_token")
-	if err != nil {
-		return "", fmt.Errorf("no access token found in cookies: %w", err)
-	}
-
-	claims, err := decodeJwtPayload(accessToken)
-	if err != nil {
-		return "", fmt.Errorf("failed to decode token: %w", err)
-	}
-
-	userID, err := getStringClaim(claims, "sub")
-	if err != nil {
-		return "", fmt.Errorf("no user ID (sub) in token: %w", err)
-	}
-
-	return userID, nil
 }
 
 // isSlackEnabled checks if Slack integration is enabled for a user
