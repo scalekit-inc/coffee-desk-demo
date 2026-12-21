@@ -203,24 +203,9 @@ func (h *ConnectedAccountsHandler) getClientAccessToken(ctx context.Context) (st
 	return tokenResp.AccessToken, nil
 }
 
-// getUserID extracts user ID from access token
+// getUserID returns the user ID from the verified access token.
 func (h *ConnectedAccountsHandler) getUserID(c *gin.Context) (string, error) {
-	accessToken, err := c.Cookie("auth_access_token")
-	if err != nil {
-		return "", fmt.Errorf("no access token found")
-	}
-
-	claims, err := decodeJwtPayload(accessToken)
-	if err != nil {
-		return "", fmt.Errorf("failed to decode token: %w", err)
-	}
-
-	userID, err := getStringClaim(claims, "sub")
-	if err != nil {
-		return "", fmt.Errorf("no user ID (sub) in token: %w", err)
-	}
-
-	return userID, nil
+	return verifiedUserID(c)
 }
 
 // GetConnectedAccountStatusHandler handles GET /api/connections?connector=slack|github_actions
