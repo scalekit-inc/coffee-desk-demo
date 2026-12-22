@@ -16,21 +16,21 @@ import (
 	usersv1 "github.com/scalekit-inc/scalekit-sdk-go/v2/pkg/grpc/scalekit/v1/users"
 )
 
-// ScaleKitConfig holds the configuration for ScaleKit client
+// ScaleKitConfig holds the configuration for Scalekit client
 type ScaleKitConfig struct {
 	EnvURL       string
 	ClientID     string
 	ClientSecret string
 }
 
-// getScaleKitConfig retrieves and validates ScaleKit configuration from environment variables
+// getScaleKitConfig retrieves and validates Scalekit configuration from environment variables
 func getScaleKitConfig() (*ScaleKitConfig, error) {
 	envURL := os.Getenv("SCALEKIT_ENVIRONMENT_URL")
 	clientID := os.Getenv("SCALEKIT_CLIENT_ID")
 	clientSecret := os.Getenv("SCALEKIT_CLIENT_SECRET")
 
 	if envURL == "" || clientID == "" || clientSecret == "" {
-		return nil, fmt.Errorf("missing ScaleKit environment variables")
+		return nil, fmt.Errorf("missing Scalekit environment variables")
 	}
 
 	return &ScaleKitConfig{
@@ -87,7 +87,7 @@ func GetWorkspaceMembersHandler(c *gin.Context) {
 		return
 	}
 
-	// Get the global ScaleKit client
+	// Get the global Scalekit client
 	scalekitClient, err := GetScaleKitClient()
 	if err != nil {
 		handleInternalError(c, err)
@@ -197,7 +197,7 @@ func CreateWorkspaceMemberHandler(c *gin.Context) {
 		return
 	}
 
-	// Get the global ScaleKit client
+	// Get the global Scalekit client
 	scalekitClient, err := GetScaleKitClient()
 	if err != nil {
 		handleInternalError(c, err)
@@ -249,17 +249,17 @@ func CreateWorkspaceMemberHandler(c *gin.Context) {
 		log.Printf("Error creating user in local database: %v", err)
 		// Don't fail the request, just log the error
 	} else {
-		// Update ScaleKit to set external_id to local database ID
+		// Update Scalekit to set external_id to local database ID
 		localUserIDStr := localUser.ID.String()
 		updateUserRequest := &usersv1.UpdateUser{
 			ExternalId: &localUserIDStr,
 		}
 
 		if _, err := scalekitClient.User().UpdateUser(context.Background(), response.User.Id, updateUserRequest); err != nil {
-			log.Printf("Error updating external_id in ScaleKit: %v", err)
-			// Continue even if ScaleKit update fails
+			log.Printf("Error updating external_id in Scalekit: %v", err)
+			// Continue even if Scalekit update fails
 		} else {
-			log.Printf("Successfully updated external_id in ScaleKit for user %s", response.User.Id)
+			log.Printf("Successfully updated external_id in Scalekit for user %s", response.User.Id)
 		}
 	}
 
@@ -371,7 +371,7 @@ func UpdateUserProfileHandler(c *gin.Context) {
 		return
 	}
 
-	// Get the global ScaleKit client
+	// Get the global Scalekit client
 	scalekitClient, err := GetScaleKitClient()
 	if err != nil {
 		handleInternalError(c, err)

@@ -329,7 +329,7 @@ func DeleteProjectHandler(c *gin.Context) {
 func isSlackEnabled(ctx context.Context, userID string) (bool, error) {
 	config, err := getScaleKitConfig()
 	if err != nil {
-		return false, fmt.Errorf("failed to get ScaleKit config: %w", err)
+		return false, fmt.Errorf("failed to get Scalekit config: %w", err)
 	}
 
 	handler := &ConnectedAccountsHandler{
@@ -382,7 +382,7 @@ func isSlackEnabled(ctx context.Context, userID string) (bool, error) {
 func executeSlackSendMessage(ctx context.Context, userID, channel, text string) error {
 	config, err := getScaleKitConfig()
 	if err != nil {
-		return fmt.Errorf("failed to get ScaleKit config: %w", err)
+		return fmt.Errorf("failed to get Scalekit config: %w", err)
 	}
 
 	handler := &ConnectedAccountsHandler{

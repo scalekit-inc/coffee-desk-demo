@@ -46,7 +46,7 @@ Install Coffee Desk Demo by cloning the repository and setting up the required d
 Clone the repository to your local machine:
 
 ```bash
-git clone <repository-url>
+git clone https://github.com/scalekit-inc/coffee-desk-demo.git
 cd coffee-desk-demo
 ```
 

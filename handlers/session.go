@@ -14,10 +14,10 @@ import (
 
 // SessionHandler verifies the user's session and returns their information
 func SessionHandler(c *gin.Context) {
-	// Get the global ScaleKit client
+	// Get the global Scalekit client
 	scalekitClient, err := GetScaleKitClient()
 	if err != nil {
-		log.Printf("Failed to get ScaleKit client: %v", err)
+		log.Printf("Failed to get Scalekit client: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
 		return
 	}
@@ -144,7 +144,7 @@ func SessionHandler(c *gin.Context) {
 func LogoutHandler(c *gin.Context) {
 	scalekitClient, err := GetScaleKitClient()
 	if err != nil {
-		log.Printf("Failed to get ScaleKit client: %v", err)
+		log.Printf("Failed to get Scalekit client: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
 		return
 	}
@@ -175,7 +175,7 @@ func LogoutHandler(c *gin.Context) {
 		return
 	}
 
-	// Redirect to ScaleKit logout URL
+	// Redirect to Scalekit logout URL
 	c.Redirect(http.StatusFound, logoutURL.String())
 }
 
